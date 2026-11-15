@@ -3524,7 +3524,7 @@ def internal_error(error):
 @frontend.errorhandler(404)
 def page_not_found(e):
     if getattr(flaskg, "no_variable_injection", False):
-        # is_static_content() paths skip cfg setup, so the themed
+        # Static file requests skip cfg setup, so the themed
         # 404.html would itself crash rendering.
         return e.get_response()
     return render_template("404.html", path=request.path, item_name=e.description), 404
