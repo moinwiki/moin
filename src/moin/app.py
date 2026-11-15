@@ -427,7 +427,9 @@ def before_wiki():
 
     request_path = getattr(request, "path", "") if request else ""
 
-    if is_static_content(request_path) or request_path == "/+cspreport/log":
+    if request_path == "/+cspreport/log" or (is_static_content(request_path) and _is_static_endpoint()):
+        # A static prefix alone is not enough: a POST, or a path no static
+        # rule matches, falls through to show_item, which needs the setup.
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"skipping variable injection in before_wiki for {request.path}")
         setattr(flaskg, "no_variable_injection", True)
@@ -472,8 +474,8 @@ def teardown_wiki(response):
     Teardown environment of wiki requests, stop timers.
     """
     request_path = getattr(request, "path", "")
-    if is_static_content(request_path) or request_path == "/+cspreport/log":
-        return response
+    # Runs for every request: before_wiki() may have done the full setup
+    # for a static-looking path, and every lookup below tolerates a skip.
 
     logger.debug("running teardown_wiki")
 
@@ -523,3 +525,21 @@ def is_static_content(request_path: str) -> bool:
     Check if content is static and does not need usual wiki handling
     """
     return request_path.startswith(("/static/", "/+serve/", "/+template/", "/_themes/"))
+
+
+# Endpoints that serve files and need no wiki setup in before_wiki().
+_STATIC_ENDPOINTS = frozenset(
+    {
+        "static",  # flask built-in /static/<path:filename>
+        "serve.files",  # /+serve/<name>/<path:filename>
+        "serve.index",  # /+serve/
+        "frontend.template",  # /+template/<path:filename>
+        "_themes.static",  # /_themes/<themeid>/<path:filename>
+    }
+)
+
+
+def _is_static_endpoint() -> bool:
+    """Check if routing resolved the current request to a static file endpoint."""
+    url_rule = request.url_rule if request else None
+    return url_rule is not None and url_rule.endpoint in _STATIC_ENDPOINTS
