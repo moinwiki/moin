@@ -56,6 +56,7 @@ from markupsafe import Markup
 import pytz
 
 from whoosh import sorting
+from whoosh.index import LockError
 from whoosh.query import Term, Prefix, And, Or, Not, DateRange
 from whoosh.query.qcore import QueryError, TermNotFound
 from whoosh.analysis import StandardAnalyzer
@@ -2356,13 +2357,36 @@ def register():
             if current_app.cfg.user_email_verification:
                 user_kwargs["is_disabled"] = True
                 user_kwargs["verify_email"] = True
-            msg = create_user(**user_kwargs)
+            try:
+                msg = create_user(**user_kwargs)
+            except LockError:
+                # Indexing a new profile can raise LockError past the
+                # writer budget. Report it as a busy moment, not a 500;
+                # the store rolled the new profile back, so a retry
+                # starts clean.
+                logger.warning("registration failed: index write lock contention")
+                msg = _("The wiki is currently very busy, please try again in a moment.")
             if msg:
                 flash(msg, "error")
             else:
                 if current_app.cfg.user_email_verification:
                     user = User(auth_username=user_kwargs["username"])
-                    is_ok, msg = user.mail_email_verification()
+                    try:
+                        is_ok, msg = user.mail_email_verification()
+                    except LockError:
+                        # Roll back the profile created above: it is this
+                        # request's own new account, still disabled and
+                        # unverifiable without the token this save failed
+                        # to store, and leaving it would answer the retry
+                        # with "already belongs to somebody else".
+                        item = current_app.storage.get_item(itemid=user.profile[ITEMID])
+                        rev = item.get_revision(user.profile[REVID])
+                        with current_app.storage.ix[ALL_REVS].searcher() as searcher:
+                            destroy_data = len(list(searcher.document_numbers(**{DATAID: rev.meta[DATAID]}))) == 1
+                        item.discard_revision(rev.revid, rev.backend_name, destroy_data=destroy_data)
+                        logger.warning("registration failed: index write lock contention")
+                        flash(_("The wiki is currently very busy, please try again in a moment."), "error")
+                        return redirect(url_for(".show_blank"))
                     if is_ok:
                         flash(_("Account verification required, please see the email we sent to your address."), "info")
                     else:

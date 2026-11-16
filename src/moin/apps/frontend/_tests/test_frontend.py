@@ -1270,6 +1270,167 @@ def test_register_with_valid_data_succeeds(client):
     assert rv.status_code == 302
 
 
+def _wait_until(predicate, description):
+    """
+    Poll ``predicate`` until it holds, then wait one more second.
+
+    The rollback (and creation) queue async index writers; polling until
+    the expected index state is visible means those writers have drained,
+    and the final second gives them a commit cycle to finish before the
+    next store or test teardown touches the index directory again.
+    """
+    deadline = time.monotonic() + 4
+    while not predicate():
+        assert time.monotonic() < deadline, description
+        time.sleep(0.05)
+    time.sleep(1.0)  # async writer threads finish their commit cycle
+
+
+@pytest.mark.parametrize("idx_name", ["all_revs", "latest_revs", "latest_meta"])
+def test_register_under_sustained_index_lock_reports_busy_not_500(client, monkeypatch, idx_name):
+    """
+    A contention burst holding any one index write lock past the sync
+    writer budget must not escape POST /+register as a 500, and must not
+    leave a profile behind in the backend: discovery reads the index,
+    so a backend-only profile would be invisible to the duplicate check
+    and a retry would create a second account under the same name.
+    """
+    from moin.constants.keys import NAME, NAME_EXACT, NAMESPACE
+    from moin.constants.namespaces import NAMESPACE_USERPROFILES
+    from moin.storage.middleware import indexing as indexing_module
+    from moin.user import User, search_users
+
+    monkeypatch.setattr(indexing_module, "SYNC_WRITER_BUDGET", 0.6, raising=False)
+    monkeypatch.setattr(indexing_module, "INDEXER_TIMEOUT", 0.6)
+
+    def backend_profile_count(username):
+        count = 0
+        for backend_name, revid in current_app.storage.backend:
+            meta = current_app.storage.backend.retrieve_meta(backend_name, revid)
+            if meta.get(NAMESPACE) == NAMESPACE_USERPROFILES and username in (meta.get(NAME) or []):
+                count += 1
+        return count
+
+    data = {
+        "register_username": "LockedOutUser",
+        "register_password1": "Xiwejr622",
+        "register_password2": "Xiwejr622",
+        "register_email": "locked-out-user@example.org",
+    }
+
+    # hold this index's write lock for the whole request, past the budget
+    lock = current_app.storage.ix[idx_name].lock("WRITELOCK")
+    assert lock.acquire()
+    try:
+        rv = client.post(url_for("frontend.register"), data=data)
+    finally:
+        lock.release()
+    assert rv.status_code == 200
+    assert b"very busy" in rv.data
+
+    # nothing was stored: no backend profile, and the queued async
+    # rollback deletes drain to no searchable account
+    assert backend_profile_count("LockedOutUser") == 0
+
+    def drained():
+        # fresh searchers: documents() would reuse a cached snapshot
+        # taken before the async deletes commit
+        counts = []
+        for idx in ("all_revs", "latest_revs", "latest_meta"):
+            with current_app.storage.ix[idx].searcher() as searcher:
+                counts.append(len(list(searcher.documents(**{NAME_EXACT: "LockedOutUser"}))))
+        return counts == [0, 0, 0] and search_users(**{NAME_EXACT: "LockedOutUser"}) == []
+
+    _wait_until(drained, "async rollback cleanup did not drain")
+
+    # an index update over the backend finds nothing to resurrect
+    current_app.storage.update()
+    assert search_users(**{NAME_EXACT: "LockedOutUser"}) == []
+    assert not User(name="LockedOutUser", password="Xiwejr622").valid
+
+    # the retry starts clean and lands exactly one account
+    rv = client.post(url_for("frontend.register"), data=data)
+    assert rv.status_code == 302
+    assert backend_profile_count("LockedOutUser") == 1
+    assert len(search_users(**{NAME_EXACT: "LockedOutUser"})) == 1
+    assert User(name="LockedOutUser", password="Xiwejr622").valid
+    current_app.storage.update()
+    assert len(search_users(**{NAME_EXACT: "LockedOutUser"})) == 1
+
+
+def test_register_verification_mail_lock_reports_busy_not_500(client, monkeypatch):
+    """
+    Storing the recovery token takes the same sync writer path as the
+    profile store. A lock held past the budget there must roll back the
+    just-created profile -- it is still disabled and unverifiable
+    without the token, and leaving it would answer the retry with
+    "already belongs to somebody else" -- and answer busy, so the
+    retry starts clean.
+    """
+    import time
+
+    from moin.constants.keys import ALL_REVS, NAME_EXACT
+    from moin.storage.middleware import indexing as indexing_module
+    from moin.user import User, create_user as real_create_user, search_users
+
+    monkeypatch.setattr(indexing_module, "SYNC_WRITER_BUDGET", 0.6, raising=False)
+    monkeypatch.setattr(indexing_module, "INDEXER_TIMEOUT", 0.6)
+    monkeypatch.setattr(current_app.cfg, "user_email_verification", True)
+
+    lock = current_app.storage.ix[ALL_REVS].lock("WRITELOCK")
+    lock_held = []
+
+    def create_user_then_hold_lock(**kwargs):
+        # real create_user, then hold the lock so only the following
+        # verification-mail save (the recovery token) runs into it
+        msg = real_create_user(**kwargs)
+        if msg is None and not lock_held:
+            assert lock.acquire()
+            lock_held.append(True)
+        return msg
+
+    monkeypatch.setattr(views, "create_user", create_user_then_hold_lock)
+
+    def profile_counts(username):
+        # fresh searchers: documents() would reuse a cached snapshot
+        # taken before the async deletes commit
+        counts = []
+        for idx in ("all_revs", "latest_revs", "latest_meta"):
+            with current_app.storage.ix[idx].searcher() as searcher:
+                counts.append(len(list(searcher.documents(**{NAME_EXACT: username}))))
+        return counts
+
+    data = {
+        "register_username": "MailLockUser",
+        "register_password1": "Xiwejr622",
+        "register_password2": "Xiwejr622",
+        "register_email": "mail-lock-user@example.org",
+    }
+    try:
+        rv = client.post(url_for("frontend.register"), data=data)
+    finally:
+        if lock_held:
+            lock.release()
+    assert lock_held  # the mail save really ran under a held lock
+    assert rv.status_code == 302  # busy flash, redirected, no 500
+    rv = client.get(url_for("frontend.show_blank"))
+    assert b"very busy" in rv.data
+
+    # rolled back: no profile left in any index once the queued async
+    # deletes drain, so the retry below starts clean
+    _wait_until(lambda: profile_counts("MailLockUser") == [0, 0, 0], "rolled-back profile still indexed")
+    time.sleep(1.0)  # no-op delete threads get a commit cycle
+    assert search_users(**{NAME_EXACT: "MailLockUser"}) == []
+    assert not User(name="MailLockUser", password="Xiwejr622").valid
+
+    # a retry with the same credentials now creates exactly one account
+    # (disabled until the verification mail arrives)
+    client.post(url_for("frontend.register"), data=data)
+    _wait_until(lambda: profile_counts("MailLockUser") == [1, 1, 1], "retry did not index exactly one profile")
+    time.sleep(1.0)  # no-op delete threads get a commit cycle
+    assert len(search_users(**{NAME_EXACT: "MailLockUser"})) == 1
+
+
 def test_usersettings_ui_without_natural_fields_does_not_crash(client):
     """
     Regression test: Natural = AnyInteger.validated_by(ValueAtLeast(0))

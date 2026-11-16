@@ -65,6 +65,7 @@ from contextlib import contextmanager
 from flask import request
 
 from whoosh.fields import Schema, TEXT, ID, NUMERIC, DATETIME, KEYWORD, BOOLEAN, NGRAMWORDS
+from whoosh.index import LockError
 from whoosh.writing import AsyncWriter
 from whoosh.qparser import QueryParser, MultifieldParser, RegexPlugin, PseudoFieldPlugin
 from whoosh.qparser import WordNode
@@ -98,6 +99,24 @@ WHOOSH_FILESTORAGE = "FileStorage"
 INDEXES = [LATEST_REVS, ALL_REVS, LATEST_META]
 
 INDEXER_TIMEOUT = 20.0
+# Total wait for the sync writers of one store/remove operation, across
+# ALL_REVS, LATEST_REVS and LATEST_META together. Separate from
+# INDEXER_TIMEOUT, which now bounds only the get_document retry horizon.
+SYNC_WRITER_BUDGET = 40.0
+
+
+def _sync_writer(ix, deadline):
+    """
+    Open a sync whoosh writer, waiting no longer than ``deadline``.
+
+    Callers share one deadline across the sync writers of an operation,
+    so the whole operation waits at most SYNC_WRITER_BUDGET instead of
+    that budget per index. Raise LockError once the deadline passes.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LockError("sync writer budget exhausted")
+    return ix.writer(timeout=remaining)
 
 
 def search_names(name_prefix: str, limit: int | None = None) -> list[str]:
@@ -665,7 +684,13 @@ class IndexingMiddleware:
             os.rename(index_dir_tmp, index_dir)
 
     def index_revision(
-        self, meta: MetaData, content: str, backend_name: str, async_: bool = True, force_latest: bool = True
+        self,
+        meta: MetaData,
+        content: str,
+        backend_name: str,
+        async_: bool = True,
+        force_latest: bool = True,
+        deadline: float | None = None,
     ) -> None:
         """
         Index a single revision, add it to all-revs and latest-revs index.
@@ -676,16 +701,18 @@ class IndexingMiddleware:
         :param force_latest: True - unconditionally store this rev in LATEST_REVS
                              False - store in LATEST_REVS if this rev MTIME is most recent
                                      overrides async_ parameter to False
+        :param deadline: monotonic deadline shared by all sync writers of
+                         this call; a fresh SYNC_WRITER_BUDGET if not given
         """
         if not force_latest:
             async_ = False  # must wait for storage in ALL_REVS before check for latest
+        if deadline is None:
+            deadline = time.monotonic() + SYNC_WRITER_BUDGET
         doc = backend_to_index(meta, content, self.schemas[ALL_REVS], backend_name)
         if async_:
             writer = AsyncWriter(self.ix[ALL_REVS])
         else:
-            # default timeout=0 fails instantly on a concurrent writer
-            # instead of waiting it out (e.g. two near-simultaneous logins).
-            writer = self.ix[ALL_REVS].writer(timeout=INDEXER_TIMEOUT)
+            writer = _sync_writer(self.ix[ALL_REVS], deadline)
         with writer as writer:
             writer.update_document(**doc)  # update, because store_revision() may give us an existing revid
         if force_latest:
@@ -704,17 +731,21 @@ class IndexingMiddleware:
                 if async_:
                     writer = AsyncWriter(self.ix[idx_name])
                 else:
-                    writer = self.ix[idx_name].writer(timeout=INDEXER_TIMEOUT)
+                    writer = _sync_writer(self.ix[idx_name], deadline)
                 with writer as writer:
                     writer.update_document(**doc)
         # the index changed: drop cached searchers so later reads see fresh data
         self.invalidate_searchers()
 
-    def remove_index_revision(self, revid: str, async_: bool = True, idx_name: str = LATEST_REVS) -> None:
+    def remove_index_revision(
+        self, revid: str, async_: bool = True, idx_name: str = LATEST_REVS, deadline: float | None = None
+    ) -> None:
+        if deadline is None:
+            deadline = time.monotonic() + SYNC_WRITER_BUDGET
         if async_:
             writer = AsyncWriter(self.ix[idx_name])
         else:
-            writer = self.ix[idx_name].writer(timeout=INDEXER_TIMEOUT)
+            writer = _sync_writer(self.ix[idx_name], deadline)
         with writer as writer:
             # find out itemid related to the revid we want to remove:
             with self.ix[idx_name].searcher() as searcher:
@@ -742,20 +773,20 @@ class IndexingMiddleware:
                     # this is no revision left in this item that could be the new "latest rev", just kill the rev
                     writer.delete_document(docnum_remove)
 
-    def remove_revision(self, revid: str, async_: bool = True) -> None:
+    def remove_revision(self, revid: str, async_: bool = True, deadline: float | None = None) -> None:
         """
         Remove a single revision from indexes.
         """
+        if deadline is None:
+            deadline = time.monotonic() + SYNC_WRITER_BUDGET
         if async_:
             writer = AsyncWriter(self.ix[ALL_REVS])
         else:
-            # default timeout=0 fails instantly on a concurrent writer
-            # instead of waiting it out (e.g. two near-simultaneous logins).
-            writer = self.ix[ALL_REVS].writer(timeout=INDEXER_TIMEOUT)
+            writer = _sync_writer(self.ix[ALL_REVS], deadline)
         with writer as writer:
             writer.delete_by_term(REVID, revid)
         for idx_name in [LATEST_REVS, LATEST_META]:
-            self.remove_index_revision(revid, async_=async_, idx_name=idx_name)
+            self.remove_index_revision(revid, async_=async_, idx_name=idx_name, deadline=deadline)
         # the index changed: drop cached searchers so later reads see fresh data
         self.invalidate_searchers()
 
@@ -1544,15 +1575,55 @@ class Item(PropertiesMixin):
         # validate the updated meta data before it is being stored
         self.validate_metadata(meta, state, update=False)
 
+        # A LockError from indexing must not leave a brand-new revision
+        # visible only in the backend: discovery reads the index, so a
+        # retry would create a duplicate instead of seeing this one.
+        # Existing revisions are not removed on failure: they are not
+        # this store's to delete.
+        revid_before = meta.get(REVID)
+        dataid_before = meta.get(DATAID)
+        existed_before = False
+        if revid_before is not None:
+            try:
+                check_backend_name = dict(current_app.cfg.namespace_mapping)[meta.get(NAMESPACE, "")]
+            except KeyError:
+                existed_before = True  # unknown namespace: never roll back
+            else:
+                try:
+                    backend.retrieve_meta(check_backend_name, revid_before)
+                except KeyError:
+                    existed_before = False
+                else:
+                    existed_before = True
+
         backend_name, revid = backend.store(meta, data)
         assert revid
         assert meta[REVID] == revid
 
-        self.indexer.index_revision(meta, content, backend_name, force_latest=not overwrite)
+        try:
+            self.indexer.index_revision(meta, content, backend_name, force_latest=not overwrite)
+        except LockError:
+            if not existed_before:
+                self.discard_revision(revid, backend_name, destroy_data=dataid_before is None)
+            raise
         if not overwrite:
             self._current = self.indexer.get_document(revid=revid, retry=True)
 
         return Revision(self, revid, retry=True) if return_rev else None
+
+    def discard_revision(self, revid: str, backend_name: str, destroy_data: bool = False) -> None:
+        """
+        Remove a just-stored revision from the backend and queue its
+        removal from all indexes. For rolling back a store whose
+        indexing failed: remove_revision() cannot be used here, it
+        recomputes the latest revision from the index and reads the
+        removed revision's backend meta.
+        """
+        self.backend.remove(backend_name, revid, destroy_data=destroy_data)
+        for idx_name in INDEXES:
+            with AsyncWriter(self.indexer.ix[idx_name]) as writer:
+                writer.delete_by_term(REVID, revid)
+        self.indexer.invalidate_searchers()
 
     def store_all_revisions(self, meta: MetaData, data: ItemData) -> None:
         """

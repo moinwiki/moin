@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from io import BytesIO
 import hashlib
+import time
 import warnings
 import pytest
 
@@ -178,10 +179,10 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
         real login.
         """
         import threading
-        import time
 
         from moin.storage.middleware import indexing as indexing_module
 
+        monkeypatch.setattr(indexing_module, "SYNC_WRITER_BUDGET", 2.0, raising=False)
         monkeypatch.setattr(indexing_module, "INDEXER_TIMEOUT", 2.0)
 
         item_name = "foo"
@@ -216,6 +217,123 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
         rev = item.get_revision(revid)
         assert rev.meta[COMMENT] == "no spam"
         assert rev.data.read() == newdata
+
+    def test_sync_writer_budget_shared_across_indexes(self, monkeypatch):
+        """
+        The deadline budget is shared by the three sync writers of one
+        store: staggered lock releases (at 1.0s, 1.8s and 2.6s, from
+        sequential sleeps in the releaser thread) stretching past the
+        budget still fail the store inside roughly one budget, where
+        per-index budgets would have waited for every release.
+        """
+        import threading
+
+        from whoosh.index import LockError
+
+        from moin.storage.middleware import indexing as indexing_module
+
+        monkeypatch.setattr(indexing_module, "SYNC_WRITER_BUDGET", 1.5, raising=False)
+        monkeypatch.setattr(indexing_module, "INDEXER_TIMEOUT", 1.5)
+
+        item_name = "sharedbudgetfoo"
+        item = self.get_item(item_name)
+        meta = {NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT, COMMENT: "spam"}
+        rev = item.store_revision(meta, BytesIO(b"bar"), overwrite=True, return_rev=True)
+
+        locks = {idx: self.imw.ix[idx].lock("WRITELOCK") for idx in (ALL_REVS, LATEST_REVS, LATEST_META)}
+        for lock in locks.values():
+            assert lock.acquire()
+        held = set(locks)
+
+        def releaser():
+            for idx, delay in ((ALL_REVS, 1.0), (LATEST_REVS, 0.8), (LATEST_META, 0.8)):
+                time.sleep(delay)
+                locks[idx].release()
+                held.discard(idx)
+
+        thread = threading.Thread(target=releaser)
+        start = time.monotonic()
+        thread.start()
+        try:
+            with pytest.raises(LockError):
+                meta2 = {NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT, COMMENT: "no spam", REVID: rev.revid}
+                item.store_revision(meta2, BytesIO(b"baz"), overwrite=True)
+            elapsed = time.monotonic() - start
+        finally:
+            thread.join(timeout=5)
+            for idx in held:
+                locks[idx].release()
+        assert 1.0 <= elapsed < 2.2
+
+    def test_lock_error_rolls_back_new_revision_only(self, monkeypatch):
+        """
+        A brand-new revision whose indexing fails past the budget is
+        removed from the backend again: discovery reads only the index,
+        so leaving it would make a retry create a duplicate. A revision
+        that already existed is not removed on failure (the backend
+        store already replaced its content in place before indexing
+        ran; rolling back must not delete the revision outright).
+        """
+        from whoosh.index import LockError
+
+        from moin.storage.middleware import indexing as indexing_module
+
+        monkeypatch.setattr(indexing_module, "SYNC_WRITER_BUDGET", 0.6, raising=False)
+        monkeypatch.setattr(indexing_module, "INDEXER_TIMEOUT", 0.6)
+
+        def backend_revids():
+            return {revid for _backend_name, revid in self.imw.backend}
+
+        item_name = "rollbackfoo"
+        item = self.get_item(item_name)
+        meta = {NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT, COMMENT: "spam"}
+
+        # brand-new revision, lock held past the budget: nothing remains
+        revids_before = backend_revids()
+        meta_ref = dict(meta)
+        lock = self.imw.ix[ALL_REVS].lock("WRITELOCK")
+        assert lock.acquire()
+        try:
+            with pytest.raises(LockError):
+                item.store_revision(meta_ref, BytesIO(b"bar"), overwrite=True)
+        finally:
+            lock.release()
+        assert backend_revids() == revids_before
+
+        # drain the queued async term deletes before the fixture tears
+        # the index directory down under the writer threads
+        failed_revid = meta_ref[REVID]
+        drain_deadline = time.monotonic() + 4
+        while True:
+            pending = 0
+            for idx_name in (ALL_REVS, LATEST_REVS, LATEST_META):
+                with self.imw.ix[idx_name].searcher() as searcher:
+                    pending += len(list(searcher.search(Term(REVID, failed_revid), limit=1)))
+            if not pending:
+                break
+            assert time.monotonic() < drain_deadline, "async rollback cleanup did not drain"
+            time.sleep(0.05)
+        time.sleep(1.0)  # async rollback delete writers finish their commit cycle before teardown
+
+        # the same store succeeds once the lock is free
+        rev = item.store_revision(dict(meta), BytesIO(b"bar"), overwrite=True, return_rev=True)
+        assert rev.revid in backend_revids()
+
+        # existing revision, lock held past the budget: not removed.
+        # The backend store already replaced the content in place, so
+        # rolling back must not delete it.
+        revid = rev.revid
+        lock = self.imw.ix[ALL_REVS].lock("WRITELOCK")
+        assert lock.acquire()
+        try:
+            with pytest.raises(LockError):
+                meta2 = {NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT, COMMENT: "no spam", REVID: revid}
+                item.store_revision(meta2, BytesIO(b"baz"), overwrite=True)
+        finally:
+            lock.release()
+        assert revid in backend_revids()
+        assert self.get_item(item_name).get_revision(revid).revid == revid
+        assert list(item.iter_revs())  # the item still has its revision
 
     def test_destroy_revision(self):
         item, item_name, revid0, revid1, revid2 = self.store_three_revisions()
