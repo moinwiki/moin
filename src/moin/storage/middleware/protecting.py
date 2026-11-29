@@ -98,6 +98,9 @@ class ProtectingMiddleware:
         # Current items for the publish check, by itemid. ALL_REVS hits
         # carry no PTIME, so it is read from here, once per item.
         self._current_items: dict = {}
+        # Filtered match lists, by query, index and extra args, so the count
+        # and the page of one view share a single filter pass.
+        self._filtered_lists: dict = {}
 
     def _clear_acl_cache(self):
         # if we have modified the backend somehow so ACL lookup is influenced,
@@ -105,6 +108,7 @@ class ProtectingMiddleware:
         # ACL lookups afterwards will fetch fresh info from the lower layers.
         self.get_acls.cache_clear()
         self._current_items.clear()
+        self._filtered_lists.clear()
 
     def _get_configured_acls(self, fqname: CompositeName):
         """
@@ -211,6 +215,8 @@ class ProtectingMiddleware:
         such as Global Index, Global Tags, Wanted Items, Orphaned Items, etc.
         """
         # All revisions of an item use the current ACL, so check each item once.
+        # The dict is local to this pass; the cached list above means the
+        # pass runs once per view.
         verdicts: dict = {}
         for meta in self.indexer.search_meta(q, idx_name, regex=regex, **kw):
             meta[FQNAMES] = gen_fqnames(meta)
@@ -319,7 +325,10 @@ class ProtectingMiddleware:
         # Lift the whoosh default limit of 10 so the list holds every hit.
         # A limit passed by the caller still applies.
         kw.setdefault("limit", None)
-        return list(self.search_meta(q, idx_name=idx_name, **kw))
+        key = (repr(q), idx_name, tuple(sorted((name, repr(value)) for name, value in kw.items())))
+        if key not in self._filtered_lists:
+            self._filtered_lists[key] = list(self.search_meta(q, idx_name=idx_name, **kw))
+        return self._filtered_lists[key]
 
     def search_meta_page(self, q, idx_name=LATEST_REVS, pagenum=None, pagelen=None, **kw):
         """

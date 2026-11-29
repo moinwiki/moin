@@ -1822,7 +1822,10 @@ def mychanges():
 
     query = Term(USERID, flaskg.user.itemid)
     if results_per_page:
-        len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
+        # Same sort as the page below so both share one filter pass.
+        len_revs = flaskg.storage.search_results_size(
+            query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True
+        )
         metas = flaskg.storage.search_meta_page(
             query,
             idx_name=ALL_REVS,
@@ -1999,7 +2002,10 @@ def history(item_name):
         query = And(terms)
 
         if results_per_page:
-            len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
+            # Same sort as the page below so both share one filter pass.
+            len_revs = flaskg.storage.search_results_size(
+                query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True
+            )
             metas = flaskg.storage.search_meta_page(
                 query,
                 idx_name=ALL_REVS,
@@ -2097,7 +2103,8 @@ def global_history(namespace):
     query = And(terms)
 
     if results_per_page:
-        len_revs = flaskg.storage.search_results_size(query, idx_name=idx_name)
+        # Same sort as the page below so both share one filter pass.
+        len_revs = flaskg.storage.search_results_size(query, idx_name=idx_name, sortedby=[MTIME], reverse=True)
         metas = flaskg.storage.search_meta_page(
             query, idx_name=idx_name, sortedby=[MTIME], reverse=True, pagenum=page_num, pagelen=results_per_page
         )

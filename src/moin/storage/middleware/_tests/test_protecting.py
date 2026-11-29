@@ -135,6 +135,35 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         assert list(anon.search_meta_page(query, idx_name=ALL_REVS, pagenum=1, pagelen=10)) == []
         assert [rev.revid for rev in anon.search(query, idx_name=ALL_REVS)] == []
 
+    def test_size_and_page_share_one_filter_pass(self, monkeypatch):
+        # History views call search_results_size then search_meta_page.
+        # Both must share one filtered list, not build it twice.
+        item = self.pmw["multirev"]
+        for _ in range(4):
+            r = item.store_revision(
+                {
+                    NAME: ["multirev"],
+                    ITEMTYPE: ITEMTYPE_DEFAULT,
+                    ACL: "joe:read,write",
+                    CONTENTTYPE: "text/plain;charset=utf-8",
+                },
+                BytesIO(b"multirev"),
+                return_rev=True,
+            )
+            assert r is not None
+        scans = []
+        unpatched_search_meta = self.pmw.indexer.search_meta
+
+        def counting_search_meta(q, idx_name=LATEST_REVS, regex=None, **kw):
+            scans.append(1)
+            return unpatched_search_meta(q, idx_name, regex=regex, **kw)
+
+        monkeypatch.setattr(self.pmw.indexer, "search_meta", counting_search_meta)
+        assert self.pmw.search_results_size(Term(NAME_EXACT, "multirev"), idx_name=ALL_REVS) == 4
+        page = list(self.pmw.search_meta_page(Term(NAME_EXACT, "multirev"), idx_name=ALL_REVS, pagenum=1, pagelen=10))
+        assert len(page) == 4
+        assert len(scans) == 1
+
     def test_documents(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         revids = [rev.revid for rev in self.pmw.documents()]
