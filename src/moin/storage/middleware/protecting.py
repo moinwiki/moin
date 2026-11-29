@@ -109,7 +109,7 @@ class ProtectingMiddleware:
                 return {"default": "All:", "hierarchic": False, "after": "", "before": ""}
             raise ValueError(f"No acl_mapping entry found for item {fqname!r}")
 
-    def _get_acls(self, itemid: str | None = None, fqname: CompositeName | None = None):
+    def _get_acls(self, itemid: str | None = None, fqname: CompositeName | None = None, idx_name: str | None = None):
         """
         return a list of (alternatively valid) effective acls for the item
         identified via itemid or fqname.
@@ -142,6 +142,10 @@ class ProtectingMiddleware:
                 if ACL in meta_keys:
                     acl = self.meta[ACL]
                     return [acl]
+                if idx_name == LATEST_REVS and not self._get_configured_acls(fqname)["hierarchic"]:
+                    # LATEST_REVS indexes the item ACL, so a hit without one
+                    # has none. No storage lookup is needed.
+                    return [None]
 
         # self.meta gave no ACL (ALL_REVS does not index ACLs), so read it
         # from storage.
@@ -196,11 +200,11 @@ class ProtectingMiddleware:
         verdicts: dict = {}
         for meta in self.indexer.search_meta(q, idx_name, regex=regex, **kw):
             meta[FQNAMES] = gen_fqnames(meta)
-            result = self.may_read_rev(meta, verdicts)
+            result = self.may_read_rev(meta, verdicts, idx_name)
             if result:
                 yield meta
 
-    def may_read_rev(self, meta: MetaData, verdicts: dict | None = None) -> bool:
+    def may_read_rev(self, meta: MetaData, verdicts: dict | None = None, idx_name: str | None = None) -> bool:
         """
         Return true if user may read item revision represented by whoosh index hit.
         Called by ajaxsearch template, others.
@@ -213,13 +217,13 @@ class ProtectingMiddleware:
         # Not allows(): its cache key leaves out the item, and ALL_REVS hits
         # have no ACL, so one item's result would apply to every item.
         may_read = self._allows(
-            tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
+            tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ, idx_name
         )
         if verdicts is not None and itemid is not None:
             verdicts[itemid] = may_read
         return may_read
 
-    def full_acls(self):
+    def full_acls(self, idx_name: str | None = None):
         """
         iterator over all alternatively possible full acls for this item,
         including before/default/after acl.
@@ -229,12 +233,12 @@ class ProtectingMiddleware:
         acl_cfg = self._get_configured_acls(fqname)
         before_acl = acl_cfg["before"]
         after_acl = acl_cfg["after"]
-        for item_acl in self.get_acls(itemid, fqname):
+        for item_acl in self.get_acls(itemid, fqname, idx_name):
             if item_acl is None:
                 item_acl = acl_cfg["default"]
             yield " ".join([before_acl, item_acl, after_acl])
 
-    def _allows(self, user_names, acls, parentnames, namespace, right) -> bool:
+    def _allows(self, user_names, acls, parentnames, namespace, right, idx_name: str | None = None) -> bool:
         """
         Check if usernames may have <right> access on this item.
 
@@ -246,7 +250,7 @@ class ProtectingMiddleware:
         """
         acl_cfg = self._get_configured_acls(self.fqnames[0])
         for user_name in user_names:
-            for full_acl in self.full_acls():
+            for full_acl in self.full_acls(idx_name):
                 allowed = self.eval_acl(full_acl, acl_cfg["default"], user_name, right)
                 if allowed and pchecker(right, allowed, self.meta):
                     return True
