@@ -193,6 +193,31 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
             assert [self.pmw.may_read_rev(hit, None, LATEST_REVS) for hit in hits] == [True, True, True]
             assert len(fetches) == 3
 
+    def test_search_meta_page_clamps_page_number(self):
+        # Past-the-end pages rendered empty (whoosh paging used to show the
+        # last page) and negative ones sliced from the end. Clamp to the
+        # first and last page.
+        for i in range(5):
+            name = f"clamp{i:02d}"
+            item = self.pmw[name]
+            r = item.store_revision(
+                {NAME: [name], ITEMTYPE: ITEMTYPE_DEFAULT, ACL: "joe:read", CONTENTTYPE: "text/plain;charset=utf-8"},
+                BytesIO(b"clamp"),
+                return_rev=True,
+            )
+            assert r is not None
+        query = Or([Term(NAME_EXACT, f"clamp{i:02d}") for i in range(5)])
+        first = [meta[REVID] for meta in self.pmw.search_meta_page(query, idx_name=ALL_REVS, pagenum=1, pagelen=2)]
+        last = [meta[REVID] for meta in self.pmw.search_meta_page(query, idx_name=ALL_REVS, pagenum=3, pagelen=2)]
+        assert len(first) == 2
+        assert len(last) == 1
+        past_end = [meta[REVID] for meta in self.pmw.search_meta_page(query, idx_name=ALL_REVS, pagenum=99, pagelen=2)]
+        assert past_end == last
+        before_start = [
+            meta[REVID] for meta in self.pmw.search_meta_page(query, idx_name=ALL_REVS, pagenum=-2, pagelen=2)
+        ]
+        assert before_start == first
+
     def test_documents(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         revids = [rev.revid for rev in self.pmw.documents()]
@@ -251,11 +276,11 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         )
         assert len(page1) == 10
         assert {meta[NAME][0] for meta in page1} == {f"page{i:02d}" for i in range(10)}
-        # all readable revisions fit on page 1, so page 2 is empty
+        # all readable revisions fit on page 1, so page 2 clamps to page 1
         page2 = list(
             self.pmw.search_meta_page(query, idx_name=ALL_REVS, sortedby=[MTIME], reverse=True, pagenum=2, pagelen=10)
         )
-        assert page2 == []
+        assert page2 == page1
 
     def test_search_meta_memoizes_read_verdict_per_item(self, monkeypatch):
         # search_meta checks each item once, not once per revision. "memo" is

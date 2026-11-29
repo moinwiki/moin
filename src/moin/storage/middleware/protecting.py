@@ -348,8 +348,13 @@ class ProtectingMiddleware:
         """
         pagenum = pagenum or 1
         pagelen = pagelen or 10
+        filtered = self._filtered_search_meta(q, idx_name, **kw)
+        # Clamp out-of-range pages: past-the-end shows the last page (not an
+        # empty one), zero and negative show the first (not a tail slice).
+        pages = (len(filtered) + pagelen - 1) // pagelen or 1
+        pagenum = max(1, min(pagenum, pages))
         start = (pagenum - 1) * pagelen
-        yield from self._filtered_search_meta(q, idx_name, **kw)[start : start + pagelen]
+        yield from filtered[start : start + pagelen]
 
     def search_results_size(self, q, idx_name=ALL_REVS, **kw):
         # Count only readable revisions. An unfiltered count tells the user
