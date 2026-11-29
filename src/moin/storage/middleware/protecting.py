@@ -14,6 +14,8 @@ Note: for method / attribute docs, please see the same methods / attributes in
 
 from __future__ import annotations
 
+from calendar import timegm
+from datetime import datetime
 from typing import Any, Generator, TYPE_CHECKING
 
 import time
@@ -21,7 +23,7 @@ import time
 from whoosh.util.cache import lfu_cache
 
 from moin import log
-from moin.constants.keys import ACL, ALL_REVS, LATEST_REVS, ITEMID, FQNAMES, NAME, NAMESPACE
+from moin.constants.keys import ACL, ALL_REVS, LATEST_REVS, ITEMID, FQNAMES, MTIME, NAME, NAMESPACE, PTIME
 from moin.constants.namespaces import NAMESPACE_ALL
 from moin.constants.rights import CREATE, READ, PUBREAD, WRITE, ADMIN, DESTROY, ACL_RIGHTS_CONTENTS
 from moin.security import AccessControlList
@@ -44,7 +46,7 @@ LOOKUP_CACHE = 200  # ACL lookup for some itemname:  itemid,fqname > acl
 ACL_CACHE = 600  # avoid ACL recalculation: user, namespace, ACL, parents, right > True/false
 
 
-def pchecker(right: str, allowed: bool, item: Item) -> bool:
+def pchecker(right: str, allowed: bool, item) -> bool:
     """Check blog entry publication date."""
     if allowed and right == PUBREAD:
         # PUBREAD permission is only granted after publication time (ptime)
@@ -52,7 +54,14 @@ def pchecker(right: str, allowed: bool, item: Item) -> bool:
         # if MTIME is not defined, we use now.
         # TODO: implement new feature like PSTARTTIME <= now <= PENDTIME ?
         now = time.time()
-        ptime = item.ptime or item.mtime or now
+        if isinstance(item, dict):
+            # may_read_rev passes a meta dict, not an Item. Use the same
+            # fallback order on its stored times.
+            ptime = item.get(PTIME) or item.get(MTIME) or now
+            if isinstance(ptime, datetime):
+                ptime = timegm(ptime.timetuple())
+        else:
+            ptime = item.ptime or item.mtime or now
         allowed = now >= ptime
     return allowed
 
@@ -219,6 +228,16 @@ class ProtectingMiddleware:
         may_read = self._allows(
             tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ, idx_name
         )
+        if not may_read:
+            # search() and documents() also admit PUBREAD, so do the same here.
+            may_read = self._allows(
+                tuple(self.user.name),
+                meta.get(ACL, None),
+                tuple(parent_names(meta[NAME])),
+                meta[NAMESPACE],
+                PUBREAD,
+                idx_name,
+            )
         if verdicts is not None and itemid is not None:
             verdicts[itemid] = may_read
         return may_read
