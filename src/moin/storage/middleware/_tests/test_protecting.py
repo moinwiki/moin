@@ -192,7 +192,9 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         metas = list(self.pmw.search_meta(query, idx_name=ALL_REVS))
         assert len(metas) == 4
         assert {meta[NAME][0] for meta in metas} == {"memo"}
-        assert len(calls) == 2
+        # 1 check for "memo" (READ), 2 for "memo-hidden" (READ, then
+        # PUBREAD). Checking every revision would take 8.
+        assert len(calls) == 3
 
     def test_latest_revs_aclless_items_skip_storage_lookup(self, monkeypatch):
         # LATEST_REVS indexes the item ACL, so listing items without an ACL
@@ -233,6 +235,33 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         assert list(self.pmw.search_meta(flip_query, idx_name=ALL_REVS)) == []
         assert list(self.pmw.search_meta(flip_query, idx_name=LATEST_REVS)) == []
         assert len(fetches) == 1
+
+    def test_search_meta_admits_pubread(self):
+        # An item with only pubread and no future ptime is readable through
+        # every search method, on either index.
+        item = self.pmw["pubread"]
+        r = item.store_revision(
+            {
+                NAME: ["pubread"],
+                ITEMTYPE: ITEMTYPE_DEFAULT,
+                ACL: "joe:pubread",
+                CONTENTTYPE: "text/plain;charset=utf-8",
+            },
+            BytesIO(b"pubread"),
+            return_rev=True,
+        )
+        assert r is not None
+        assert isinstance(r, ProtectedRevision)
+        query = Term(NAME_EXACT, "pubread")
+        for idx_name in (LATEST_REVS, ALL_REVS):
+            assert [rev.revid for rev in self.pmw.search(query, idx_name=idx_name)] == [r.revid]
+            assert [rev.revid for rev in self.pmw.search_page(query, idx_name=idx_name)] == [r.revid]
+            assert [meta[REVID] for meta in self.pmw.search_meta(query, idx_name=idx_name)] == [r.revid]
+            assert [
+                meta[REVID] for meta in self.pmw.search_meta_page(query, idx_name=idx_name, pagenum=1, pagelen=10)
+            ] == [r.revid]
+            assert [rev.revid for rev in self.pmw.documents(idx_name=idx_name)] == [r.revid]
+            assert self.pmw.search_results_size(query, idx_name=idx_name) == 1
 
     def test_getitem(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
