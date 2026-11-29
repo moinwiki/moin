@@ -128,7 +128,6 @@ class ProtectingMiddleware:
         else:
             raise ValueError("need itemid or fqname")
 
-        meta_available = False
         if self.meta:
             """use meta data if available to avoid index query"""
             meta_keys = [*self.meta.keys()]
@@ -140,19 +139,17 @@ class ProtectingMiddleware:
                 and itemid == self.meta[ITEMID]
                 and fqname == self.meta[FQNAMES][0]
             ):
-                meta_available = True
                 if ACL in meta_keys:
                     acl = self.meta[ACL]
                     return [acl]
 
-        item: ProtectedItem | None = None
-        if not meta_available or self._get_configured_acls(fqname)["hierarchic"]:
-            """self.meta is not valid or namespace uses hierarchic acls and we need item parentids"""
-            item = self.get_item(short=True, **q)
-            acl = item.acl
-            fqname = item.fqname
-            if acl is not None:
-                return [acl]
+        # self.meta gave no ACL (ALL_REVS does not index ACLs), so read it
+        # from storage.
+        item: ProtectedItem | None = self.get_item(short=True, **q)
+        acl = item.acl
+        fqname = item.fqname
+        if acl is not None:
+            return [acl]
 
         if self._get_configured_acls(fqname)["hierarchic"]:
             # check parent(s), recursively
@@ -208,7 +205,9 @@ class ProtectingMiddleware:
         """
         self.meta = meta
         self.fqnames = gen_fqnames(meta)
-        may_read = self.allows(
+        # Not allows(): its cache key leaves out the item, and ALL_REVS hits
+        # have no ACL, so one item's result would apply to every item.
+        may_read = self._allows(
             tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
         )
         return may_read
@@ -246,6 +245,18 @@ class ProtectingMiddleware:
                     return True
         return False
 
+    def _filtered_search_meta(self, q, idx_name, **kw):
+        """
+        Return every match for q on idx_name that the user may read.
+
+        search_meta_page and search_results_size both use this list, so the
+        pages and the count always agree.
+        """
+        # Lift the whoosh default limit of 10 so the list holds every hit.
+        # A limit passed by the caller still applies.
+        kw.setdefault("limit", None)
+        return list(self.search_meta(q, idx_name=idx_name, **kw))
+
     def search_meta_page(self, q, idx_name=LATEST_REVS, pagenum=None, pagelen=None, **kw):
         """
         Yield a revision's metadata, skipping any items where read permission is denied.
@@ -254,23 +265,18 @@ class ProtectingMiddleware:
         the items in the namespace subject to query restrictions. This is useful for reports
         such as My Changes, Item History, etc.
 
-        Save processing time by avoiding a full ACL check when the answer will be the same as the last.
-
-        Note that ALCs are checked after whoosh returns a pagefull of items. It is possible that
-        the results shown to the user will have fewer revisions than expected.
+        ACLs are checked on the full match list before paging, so every page
+        but the last is full. search_results_size counts the same list.
         """
-
-        for meta in self.indexer.search_meta_page(q, idx_name=idx_name, pagenum=pagenum, pagelen=pagelen, **kw):
-            self.meta = meta
-            self.fqnames = gen_fqnames(meta)
-            result = self.allows(
-                tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
-            )
-            if result:
-                yield meta
+        pagenum = pagenum or 1
+        pagelen = pagelen or 10
+        start = (pagenum - 1) * pagelen
+        yield from self._filtered_search_meta(q, idx_name, **kw)[start : start + pagelen]
 
     def search_results_size(self, q, idx_name=ALL_REVS, **kw):
-        return self.indexer.search_results_size(q, idx_name, **kw)
+        # Count only readable revisions. An unfiltered count tells the user
+        # how many revisions are hidden from them.
+        return len(self._filtered_search_meta(q, idx_name, **kw))
 
     def documents(self, idx_name=LATEST_REVS, **kw):
         for rev in self.indexer.documents(idx_name, **kw):
