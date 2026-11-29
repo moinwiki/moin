@@ -193,17 +193,22 @@ class ProtectingMiddleware:
         of the items in namespace subject to query restrictions. This is useful for reports
         such as Global Index, Global Tags, Wanted Items, Orphaned Items, etc.
         """
+        # All revisions of an item use the current ACL, so check each item once.
+        verdicts: dict = {}
         for meta in self.indexer.search_meta(q, idx_name, regex=regex, **kw):
             meta[FQNAMES] = gen_fqnames(meta)
-            result = self.may_read_rev(meta)
+            result = self.may_read_rev(meta, verdicts)
             if result:
                 yield meta
 
-    def may_read_rev(self, meta: MetaData) -> bool:
+    def may_read_rev(self, meta: MetaData, verdicts: dict | None = None) -> bool:
         """
         Return true if user may read item revision represented by whoosh index hit.
         Called by ajaxsearch template, others.
         """
+        itemid = meta.get(ITEMID)
+        if verdicts is not None and itemid in verdicts:
+            return verdicts[itemid]
         self.meta = meta
         self.fqnames = gen_fqnames(meta)
         # Not allows(): its cache key leaves out the item, and ALL_REVS hits
@@ -211,6 +216,8 @@ class ProtectingMiddleware:
         may_read = self._allows(
             tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
         )
+        if verdicts is not None and itemid is not None:
+            verdicts[itemid] = may_read
         return may_read
 
     def full_acls(self):
