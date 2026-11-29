@@ -6,6 +6,8 @@ import pytest
 from moin import current_app, flaskg
 from moin.themes import ThemeSupport, get_current_theme, css_escape
 from moin.user import User
+from moin.constants.namespaces import NAMESPACE_HELP_EN
+from moin.config import AclConfig
 
 from moin._tests import wikiconfig
 
@@ -42,6 +44,25 @@ def test_get_user_home(_test_user, theme_supp):
     assert display_name == "lemmy"
     assert title == "lemmy @ Self"
     assert not exists
+
+
+@pytest.mark.usefixtures("_req_ctx")
+def test_get_namespaces_hides_unreadable_namespaces(theme_supp):
+    namespaces = [namespace for namespace, _root in theme_supp.get_namespaces()]
+    assert NAMESPACE_HELP_EN in namespaces
+    # deny read access to the help-en namespace (see issue #2215)
+    flaskg.storage.acl_mapping = [
+        (
+            (namespace, AclConfig(before="All:", default="", after="", hierarchic=False))
+            if namespace == NAMESPACE_HELP_EN
+            else (namespace, acls)
+        )
+        for namespace, acls in flaskg.storage.acl_mapping
+    ]
+    flaskg.storage._clear_acl_cache()
+    namespaces = [namespace for namespace, _root in theme_supp.get_namespaces()]
+    assert NAMESPACE_HELP_EN not in namespaces
+    assert "~" in namespaces  # the default namespace is still readable
 
 
 @pytest.mark.usefixtures("_req_ctx")
