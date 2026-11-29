@@ -7,6 +7,8 @@ MoinMoin - protecting middleware tests.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from io import BytesIO
@@ -24,6 +26,7 @@ from moin.constants.keys import (
     NAME_EXACT,
     ITEMTYPE,
     PARENTID,
+    PTIME,
     REVID,
 )
 from moin.storage.middleware.exceptions import AccessDenied
@@ -108,6 +111,29 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
             hit = searcher.search(query, limit=None)[0]
             assert not isinstance(hit, dict)
             assert self.pmw.may_read_rev(hit) is True
+
+    def test_search_meta_page_hides_unpublished_on_all_revs(self):
+        # PTIME is indexed on LATEST_REVS only, so an ALL_REVS hit of an
+        # unpublished entry falls back to MTIME (past) and looks readable.
+        # Judge it by the current item's PTIME instead, matching search().
+        future = int(time.time()) + 3600
+        item = self.pmw["blogpost"]
+        r = item.store_revision(
+            {
+                NAME: ["blogpost"],
+                ITEMTYPE: ITEMTYPE_DEFAULT,
+                ACL: "All:pubread",
+                PTIME: future,
+                CONTENTTYPE: "text/plain;charset=utf-8",
+            },
+            BytesIO(b"blogpost"),
+            return_rev=True,
+        )
+        assert r is not None
+        anon = ProtectingMiddleware(self.imw, FakeUser(""), acl_mapping=acl_mapping)
+        query = Term(NAME_EXACT, "blogpost")
+        assert list(anon.search_meta_page(query, idx_name=ALL_REVS, pagenum=1, pagelen=10)) == []
+        assert [rev.revid for rev in anon.search(query, idx_name=ALL_REVS)] == []
 
     def test_documents(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")

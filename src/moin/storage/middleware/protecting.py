@@ -95,12 +95,16 @@ class ProtectingMiddleware:
         self.allows = lfu_cache_decorator(self._allows)
         # placeholder to show we are passing meta data around without affecting lfu caches
         self.meta: MetaData | None = None
+        # Current items for the publish check, by itemid. ALL_REVS hits
+        # carry no PTIME, so it is read from here, once per item.
+        self._current_items: dict = {}
 
     def _clear_acl_cache(self):
         # if we have modified the backend somehow so ACL lookup is influenced,
         # this functions need to get called, so it clears the ACL cache.
         # ACL lookups afterwards will fetch fresh info from the lower layers.
         self.get_acls.cache_clear()
+        self._current_items.clear()
 
     def _get_configured_acls(self, fqname: CompositeName):
         """
@@ -283,9 +287,27 @@ class ProtectingMiddleware:
         for user_name in user_names:
             for full_acl in self.full_acls(idx_name):
                 allowed = self.eval_acl(full_acl, acl_cfg["default"], user_name, right)
-                if allowed and pchecker(right, allowed, self.meta):
+                if allowed and pchecker(right, allowed, self._pubread_source(idx_name, right)):
                     return True
         return False
+
+    def _pubread_source(self, idx_name: str | None, right: str):
+        """Item or meta holding the times for the publish check.
+
+        ALL_REVS hits carry no PTIME (it is indexed on LATEST_REVS only),
+        so judge them by the current item's times, matching search().
+        The current item is fetched once per itemid, and only when a
+        PUBREAD grant actually needs its times.
+        """
+        if right == PUBREAD and idx_name == ALL_REVS and self.meta:
+            itemid = self.meta.get(ITEMID)
+            if itemid is not None:
+                if itemid not in self._current_items:
+                    item = self.get_item(itemid=itemid)
+                    self._current_items[itemid] = item.item if item else None
+                if self._current_items[itemid] is not None:
+                    return self._current_items[itemid]
+        return self.meta
 
     def _filtered_search_meta(self, q, idx_name, **kw):
         """
