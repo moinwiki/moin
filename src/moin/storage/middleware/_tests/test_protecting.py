@@ -194,6 +194,46 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         assert {meta[NAME][0] for meta in metas} == {"memo"}
         assert len(calls) == 2
 
+    def test_latest_revs_aclless_items_skip_storage_lookup(self, monkeypatch):
+        # LATEST_REVS indexes the item ACL, so listing items without an ACL
+        # needs no storage lookup. ALL_REVS does not index ACLs, so history
+        # reads the current ACL from storage.
+        for name in ["free01", "free02", "free03"]:
+            item = self.pmw[name]
+            r = item.store_revision(
+                {NAME: [name], ITEMTYPE: ITEMTYPE_DEFAULT, CONTENTTYPE: "text/plain;charset=utf-8"},
+                BytesIO(b"free"),
+                return_rev=True,
+            )
+            assert r is not None
+            assert isinstance(r, ProtectedRevision)
+        query = Or([Term(NAME_EXACT, "free01"), Term(NAME_EXACT, "free02"), Term(NAME_EXACT, "free03")])
+        # a new current ACL hides every revision of "flip" on both indexes
+        item = self.pmw["flip"]
+        for acl in ["joe:read,write,admin", "boss:read,write"]:
+            r = item.store_revision(
+                {NAME: ["flip"], ITEMTYPE: ITEMTYPE_DEFAULT, ACL: acl, CONTENTTYPE: "text/plain;charset=utf-8"},
+                BytesIO(b"flip"),
+                return_rev=True,
+            )
+            assert r is not None
+            assert isinstance(r, ProtectedRevision)
+        fetches = []
+        unpatched_get_item = self.pmw.get_item
+
+        def counting_get_item(*args, **kwargs):
+            fetches.append(1)
+            return unpatched_get_item(*args, **kwargs)
+
+        monkeypatch.setattr(self.pmw, "get_item", counting_get_item)
+        metas = list(self.pmw.search_meta(query, idx_name=LATEST_REVS))
+        assert len(metas) == 3
+        assert fetches == []
+        flip_query = Term(NAME_EXACT, "flip")
+        assert list(self.pmw.search_meta(flip_query, idx_name=ALL_REVS)) == []
+        assert list(self.pmw.search_meta(flip_query, idx_name=LATEST_REVS)) == []
+        assert len(fetches) == 1
+
     def test_getitem(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         # Now testing:
