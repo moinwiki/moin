@@ -164,6 +164,35 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         assert len(page) == 4
         assert len(scans) == 1
 
+    def test_may_read_rev_knows_index_for_raw_hits(self, monkeypatch):
+        # Raw index hits carry no FQNAMES, so the LATEST_REVS shortcut missed
+        # and every ACL-less hit cost a storage lookup. Telling may_read_rev
+        # the index restores the lookup-free path.
+        for name in ["bare01", "bare02", "bare03"]:
+            item = self.pmw[name]
+            r = item.store_revision(
+                {NAME: [name], ITEMTYPE: ITEMTYPE_DEFAULT, CONTENTTYPE: "text/plain;charset=utf-8"},
+                BytesIO(b"bare"),
+                return_rev=True,
+            )
+            assert r is not None
+        query = Or([Term(NAME_EXACT, "bare01"), Term(NAME_EXACT, "bare02"), Term(NAME_EXACT, "bare03")])
+        fetches = []
+        unpatched_get_item = self.pmw.get_item
+
+        def counting_get_item(*args, **kwargs):
+            fetches.append(1)
+            return unpatched_get_item(*args, **kwargs)
+
+        monkeypatch.setattr(self.pmw, "get_item", counting_get_item)
+        with self.imw.ix[LATEST_REVS].searcher() as searcher:
+            hits = list(searcher.search(query, limit=None))
+            assert len(hits) == 3
+            assert [self.pmw.may_read_rev(hit) for hit in hits] == [True, True, True]
+            assert len(fetches) == 3
+            assert [self.pmw.may_read_rev(hit, None, LATEST_REVS) for hit in hits] == [True, True, True]
+            assert len(fetches) == 3
+
     def test_documents(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         revids = [rev.revid for rev in self.pmw.documents()]

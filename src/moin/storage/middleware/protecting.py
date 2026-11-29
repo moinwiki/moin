@@ -235,6 +235,11 @@ class ProtectingMiddleware:
             # ajaxsearch.html passes a raw whoosh Hit, not a fields dict.
             # Its stored fields are the meta the checks below need.
             fmeta = meta.fields()
+        if FQNAMES not in fmeta:
+            # Raw index hits and item metas carry no FQNAMES, so _get_acls
+            # could not match them to the item. Derive them on a copy.
+            fmeta = dict(fmeta)
+            fmeta[FQNAMES] = gen_fqnames(fmeta)
         itemid = fmeta.get(ITEMID)
         if verdicts is not None and itemid in verdicts:
             return verdicts[itemid]
