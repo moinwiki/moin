@@ -152,6 +152,48 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
         )
         assert page2 == []
 
+    def test_search_meta_memoizes_read_verdict_per_item(self, monkeypatch):
+        # search_meta checks each item once, not once per revision. "memo" is
+        # readable in all 4 revisions. "memo-hidden" locks joe out in its
+        # second revision, so both its revisions stay hidden. A cache that
+        # ignored the item would mix up the two.
+        item = self.pmw["memo"]
+        for _ in range(4):
+            r = item.store_revision(
+                {
+                    NAME: ["memo"],
+                    ITEMTYPE: ITEMTYPE_DEFAULT,
+                    ACL: "joe:read,write",
+                    CONTENTTYPE: "text/plain;charset=utf-8",
+                },
+                BytesIO(b"memo"),
+                return_rev=True,
+            )
+            assert r is not None
+            assert isinstance(r, ProtectedRevision)
+        item = self.pmw["memo-hidden"]
+        for acl in ["joe:read,write,admin", "boss:read,write"]:
+            r = item.store_revision(
+                {NAME: ["memo-hidden"], ITEMTYPE: ITEMTYPE_DEFAULT, ACL: acl, CONTENTTYPE: "text/plain;charset=utf-8"},
+                BytesIO(b"memo"),
+                return_rev=True,
+            )
+            assert r is not None
+            assert isinstance(r, ProtectedRevision)
+        query = Or([Term(NAME_EXACT, "memo"), Term(NAME_EXACT, "memo-hidden")])
+        calls = []
+        unpatched_allows = self.pmw._allows
+
+        def counting_allows(*args, **kwargs):
+            calls.append(1)
+            return unpatched_allows(*args, **kwargs)
+
+        monkeypatch.setattr(self.pmw, "_allows", counting_allows)
+        metas = list(self.pmw.search_meta(query, idx_name=ALL_REVS))
+        assert len(metas) == 4
+        assert {meta[NAME][0] for meta in metas} == {"memo"}
+        assert len(calls) == 2
+
     def test_getitem(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         # Now testing:
