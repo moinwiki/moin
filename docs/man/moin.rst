@@ -32,6 +32,7 @@ If you invoke :program:`moin` without any arguments, it will show a short quick 
       account-create           Create a user account
       account-disable          Disable user accounts
       account-password         Set user passwords
+      backend-create           Create missing filesystem backend storage
       create-instance          Create wikiconfig and wiki instance...
       dump-help                Dump a namespace of user help items to .data...
       dump-html                Create a static HTML image of this wiki

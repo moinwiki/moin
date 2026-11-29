@@ -1383,7 +1383,7 @@ To configure custom namespaces, find the section in wikiconfig.py that looks sim
         NAMESPACE_HELP_EN: 'help-en',  # replace this with help-de, help-ru, help-pt_BR etc.
         # define custom namespaces using the default backend
         # 'foo': 'default',
-        # custom namespace with a separate backend (a wiki/data/bar directory will be created)
+        # custom namespace with a separate backend (stored in wiki/data/bar, see 'moin backend-create')
         # 'bar': 'bar',
     }
     backends = {
@@ -1448,6 +1448,16 @@ To configure custom namespaces, find the section in wikiconfig.py that looks sim
 Edit the above renaming or deleting the lines with foo and bar and adding the desired custom namespaces.
 Be sure all the names in the `namespaces` dict are also added to the `acls` dict.  All of the values in the
 namespaces dict must be included as keys in the backends dict.
+
+The storage of a new backend is only created automatically when a new wiki is set up
+(``moin create-instance`` and ``moin index-create``). If you add a backend to an existing wiki,
+create its storage directories before using the new namespace, e.g. for the backend `bar`::
+
+    moin backend-create -b bar
+
+This only creates missing directories of filesystem backends and leaves existing data and the
+indexes untouched, so it is safe to run repeatedly. Use ``moin backend-create -a`` to check all
+configured backends.
 
 There cannot be an item with the same name as a namespace. Using the example above, if import19 is used
 to convert a moin 1.9 wiki to moin 2.0, then an item `foo` would be renamed to `foo/fooHome`.
