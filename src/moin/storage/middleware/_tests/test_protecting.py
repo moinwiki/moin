@@ -88,6 +88,27 @@ class TestProtectingMiddleware(TestIndexingMiddlewareBase):
             revids.append(r.revid)
         return revids
 
+    def test_may_read_rev_accepts_whoosh_hit(self):
+        # ajaxsearch.html passes raw whoosh Hits, not fields dicts. A
+        # pubread item (read denied) must not crash the publish check.
+        item = self.pmw["hitread"]
+        r = item.store_revision(
+            {
+                NAME: ["hitread"],
+                ITEMTYPE: ITEMTYPE_DEFAULT,
+                ACL: "boss:read joe:pubread",
+                CONTENTTYPE: "text/plain;charset=utf-8",
+            },
+            BytesIO(b"hitread"),
+            return_rev=True,
+        )
+        assert r is not None
+        query = Term(NAME_EXACT, "hitread")
+        with self.imw.ix[LATEST_REVS].searcher() as searcher:
+            hit = searcher.search(query, limit=None)[0]
+            assert not isinstance(hit, dict)
+            assert self.pmw.may_read_rev(hit) is True
+
     def test_documents(self):
         revid_unprotected, revid_protected = self.make_items("joe:read", "boss:read")
         revids = [rev.revid for rev in self.pmw.documents()]

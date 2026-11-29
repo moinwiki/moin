@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from moin.config import AclConfig
     from moin.storage.middleware.indexing import IndexingMiddleware, Item, Revision
     from moin.user import User
+    from whoosh.searching import Hit
 
 logging = log.getLogger(__name__)
 
@@ -213,28 +214,39 @@ class ProtectingMiddleware:
             if result:
                 yield meta
 
-    def may_read_rev(self, meta: MetaData, verdicts: dict | None = None, idx_name: str | None = None) -> bool:
+    def may_read_rev(self, meta: MetaData | Hit, verdicts: dict | None = None, idx_name: str | None = None) -> bool:
         """
         Return true if user may read item revision represented by whoosh index hit.
         Called by ajaxsearch template, others.
         """
-        itemid = meta.get(ITEMID)
+        if isinstance(meta, dict):
+            fmeta: MetaData = meta
+        else:
+            # ajaxsearch.html passes a raw whoosh Hit, not a fields dict.
+            # Its stored fields are the meta the checks below need.
+            fmeta = meta.fields()
+        itemid = fmeta.get(ITEMID)
         if verdicts is not None and itemid in verdicts:
             return verdicts[itemid]
-        self.meta = meta
-        self.fqnames = gen_fqnames(meta)
+        self.meta = fmeta
+        self.fqnames = gen_fqnames(fmeta)
         # Not allows(): its cache key leaves out the item, and ALL_REVS hits
         # have no ACL, so one item's result would apply to every item.
         may_read = self._allows(
-            tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ, idx_name
+            tuple(self.user.name),
+            fmeta.get(ACL, None),
+            tuple(parent_names(fmeta[NAME])),
+            fmeta[NAMESPACE],
+            READ,
+            idx_name,
         )
         if not may_read:
             # search() and documents() also admit PUBREAD, so do the same here.
             may_read = self._allows(
                 tuple(self.user.name),
-                meta.get(ACL, None),
-                tuple(parent_names(meta[NAME])),
-                meta[NAMESPACE],
+                fmeta.get(ACL, None),
+                tuple(parent_names(fmeta[NAME])),
+                fmeta[NAMESPACE],
                 PUBREAD,
                 idx_name,
             )
