@@ -32,7 +32,7 @@ from moin.constants.keys import USERID, ADDRESS, HOSTNAME, REVID, ITEMID, NAME_E
 from moin.constants.contenttypes import CONTENTTYPES_MAP, CONTENTTYPE_MARKUP, CONTENTTYPE_TEXT, CONTENTTYPE_MOIN_19
 from moin.constants.misc import FLASH_REPEAT, ICON_MAP
 from moin.constants.namespaces import NAMESPACE_DEFAULT, NAMESPACE_USERS, NAMESPACE_USERPROFILES, NAMESPACE_ALL
-from moin.constants.rights import SUPERUSER
+from moin.constants.rights import READ, SUPERUSER
 from moin.security.csp import get_csp_nonce
 from moin.user import User
 from moin.utils.interwiki import split_interwiki, getInterwikiHome, is_local_wiki, is_known_wiki, url_for_item
@@ -517,14 +517,19 @@ class ThemeSupport:
 
         The special userprofiles NS is omitted because it can never be selected
         by a wiki user.
+
+        Namespaces whose root item the current user may not read are omitted,
+        so namespaces protected by ACLs are not disclosed to unauthorized users.
         """
         namespace_root_mapping: list[tuple[str, CompositeName]] = []
         for namespace, _unused in self.cfg.namespace_mapping:
             if namespace == NAMESPACE_USERPROFILES:
                 continue
             namespace = namespace.rstrip("/")
-            fq_namespace = CompositeName(namespace, NAME_EXACT, "")
-            namespace_root_mapping.append((namespace or "~", fq_namespace.get_root_fqname()))
+            root_fqname = CompositeName(namespace, NAME_EXACT, "").get_root_fqname()
+            if not flaskg.storage.may(root_fqname, READ):
+                continue
+            namespace_root_mapping.append((namespace or "~", root_fqname))
         return sorted(namespace_root_mapping)
 
     def item_exists(self, itemname: str):
