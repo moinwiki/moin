@@ -525,6 +525,10 @@ class IndexingMiddleware:
     # searcher per index alive for the duration of the (app/request) context
     # and reuse it for all read-only lookups. Writers invalidate the cache so
     # reads following a write in the same context still see fresh data.
+    #
+    # flaskg._whoosh_searchers: {idx_name: searcher} - the current searchers
+    # flaskg._whoosh_searcher_users: {id(searcher): count} - active "with self._searcher()" blocks
+    # flaskg._whoosh_retired_searchers: {id(searcher): searcher} - invalidated, but still in use
 
     def _searcher_cache(self, create: bool = True):
         """
@@ -542,7 +546,8 @@ class IndexingMiddleware:
         if cache is None and create:
             cache = {}
             flaskg._whoosh_searchers = cache
-            flaskg._whoosh_retired_searchers = []
+            flaskg._whoosh_searcher_users = {}
+            flaskg._whoosh_retired_searchers = {}
         return cache
 
     @contextmanager
@@ -564,23 +569,50 @@ class IndexingMiddleware:
         if searcher is None:
             searcher = self.ix[idx_name].searcher()
             cache[idx_name] = searcher
-        yield searcher
+        users = flaskg._whoosh_searcher_users
+        retired = flaskg._whoosh_retired_searchers
+        key = id(searcher)  # unique while we hold the searcher
+        users[key] = users.get(key, 0) + 1
+        try:
+            yield searcher
+        finally:
+            count = users.get(key, 0) - 1
+            if count > 0:
+                users[key] = count
+            else:
+                users.pop(key, None)
+                if retired.pop(key, None) is not None:
+                    # it was invalidated while we used it and we were the last user
+                    self._close_searcher(searcher)
+
+    @staticmethod
+    def _close_searcher(searcher) -> None:
+        try:
+            searcher.close()
+        except Exception as e:  # closing must never break the caller
+            logging.debug("closing cached searcher failed: %s", e)
 
     def invalidate_searchers(self):
         """
         Drop cached searchers after an index write so later reads reopen and
         see fresh data.
 
-        The searchers are NOT closed here, only retired: a read helper may still
-        be lazily iterating one (e.g. a documents() generator that writes while
-        iterating). Closing it now would raise ReaderClosed; instead we keep it
-        open until close_searchers() runs at teardown. Reads after this point
-        open new searchers reflecting the write.
+        Searchers that are not in use are closed right away. A searcher still in
+        use (e.g. by a documents() generator that writes while iterating) is only
+        retired: closing it now would raise ReaderClosed. It is closed when its
+        last user is done, or by close_searchers() at teardown. Reads after this
+        point open new searchers reflecting the write.
         """
         cache = self._searcher_cache(create=False)
         if not cache:
             return
-        flaskg._whoosh_retired_searchers.extend(cache.values())
+        users = flaskg._whoosh_searcher_users
+        retired = flaskg._whoosh_retired_searchers
+        for searcher in cache.values():
+            if users.get(id(searcher)):
+                retired[id(searcher)] = searcher
+            else:
+                self._close_searcher(searcher)
         cache.clear()
 
     def close_searchers(self):
@@ -592,14 +624,13 @@ class IndexingMiddleware:
         cache = self._searcher_cache(create=False)
         if cache is None:
             return
-        searchers = list(cache.values()) + list(getattr(flaskg, "_whoosh_retired_searchers", []))
+        retired = flaskg._whoosh_retired_searchers
+        searchers = list(cache.values()) + list(retired.values())
         cache.clear()
-        flaskg._whoosh_retired_searchers = []
+        retired.clear()
+        flaskg._whoosh_searcher_users.clear()
         for searcher in searchers:
-            try:
-                searcher.close()
-            except Exception as e:  # closing must never break the caller
-                logging.debug("closing cached searcher failed: %s", e)
+            self._close_searcher(searcher)
 
     def create(self, tmp=False):
         """
