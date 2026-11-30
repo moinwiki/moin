@@ -27,7 +27,6 @@ from moin.constants.rights import CREATE, READ, PUBREAD, WRITE, ADMIN, DESTROY, 
 from moin.security import AccessControlList
 from moin.storage.middleware.exceptions import AccessDenied
 from moin.storage.types import ItemData, MetaData
-from moin.utils import close_file
 from moin.utils.names import CompositeName, gen_fqnames, parent_names, split_fqname
 
 if TYPE_CHECKING:
@@ -450,8 +449,6 @@ class ProtectedItem:
         if meta.get(ACL) != self.acl:
             self.require(ADMIN)
         rev = self.item.store_revision(meta, data, overwrite=overwrite, return_rev=return_rev, fqname=fqname, **kw)
-        if rev:  # tests may return None
-            close_file(rev.data)
         if return_meta:
             # handle odd case where user changes or reverts ACLs and loses read permission
             # email notifications will be sent and user will get 403 on item show

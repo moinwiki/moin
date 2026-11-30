@@ -22,7 +22,6 @@ from moin.constants.keys import ITEMID, REVID, PARENTID, REV_NUMBER, MTIME
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.log import getLogger
 from moin.storage.middleware.serialization import get_rev_str, correcting_rev_iter
-from moin.utils import close_file
 
 logger = getLogger(__name__)
 
@@ -102,10 +101,8 @@ def ValidateMetadata(
 
             for rev_data in [r for r in rev_datum if r.issues]:
                 meta, data = backend.retrieve(rev_data.rev_id)
-                try:
+                with data:
                     _fix_rev_data(rev_data, meta, data, bad_revids, verbose, fix, backend)
-                finally:
-                    close_file(data)
 
     print(f'{len(bad_revids)} items with invalid metadata found{" and fixed" if fix else ""}')
     return bad_revids

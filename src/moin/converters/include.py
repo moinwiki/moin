@@ -107,7 +107,6 @@ from moin.converters.html_out import mark_item_as_transclusion, Attributes
 from moin.i18n import _
 from moin.items import Item
 from moin.log import getLogger
-from moin.utils import close_file
 from moin.utils.iri import Iri, IriPath
 from moin.utils.mime import type_moin_document
 from moin.utils.render import RenderContext
@@ -361,8 +360,8 @@ class Converter(ConverterBase):
                         elem_h = ET.Element(moin_page.h, attrib, children=(elem_a,))
                         included_elements.append(elem_h)
 
-                    page_doc = page.content.internal_representation(attributes=Arguments(keyword=elem.attrib))
-                    close_file(page.rev.data)
+                    with page:
+                        page_doc = page.content.internal_representation(attributes=Arguments(keyword=elem.attrib))
 
                     self.recurse(page_doc, page_href)
 

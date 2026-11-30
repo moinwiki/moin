@@ -25,6 +25,7 @@ import difflib
 import json
 import re
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from io import BytesIO, IOBase
 from time import gmtime, time, strftime
@@ -790,6 +791,20 @@ class Item:
         self.rev = rev
         self.content = content
 
+    def close(self) -> None:
+        """
+        Close the revision data (if it was opened).
+        """
+        close = getattr(self.rev, "close", None)
+        if close is not None:
+            close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type, exc_value, exc_tb) -> None:
+        self.close()
+
     def get_meta(self):
         return self.rev.meta
 
@@ -912,12 +927,16 @@ class Item:
                 if delete and do_subitems:
                     child_newname = None
                     old_fqname = CompositeName(self.fqname.namespace, NAME_EXACT, child.meta[NAME][0])
-                    item = Item.create(old_fqname.fullname)
-                    item._save(
-                        item.meta, item.content.data, names=child_newname, action=action, comment=comment, delete=delete
-                    )
-                    result.messages.append(L_('The subitem "{name}" was deleted.').format(name=old_name))
-                    close_file(item.rev.data)
+                    with Item.create(old_fqname.fullname) as item:
+                        item._save(
+                            item.meta,
+                            item.content.data,
+                            names=child_newname,
+                            action=action,
+                            comment=comment,
+                            delete=delete,
+                        )
+                        result.messages.append(L_('The subitem "{name}" was deleted.').format(name=old_name))
                     result.itemnames += [x.fullname for x in child.meta.revision.fqnames]
                 else:  # rename
                     working_name = child.meta[NAME][:]
@@ -928,22 +947,21 @@ class Item:
                                 child_newname = new_parent + child_oldname[old_prefixlen:]  # matched name
                                 working_name = [child_newname if x == child_oldname else x for x in working_name]
                                 old_fqname = CompositeName(self.fqname.namespace, NAME_EXACT, child_oldname)
-                                item = Item.create(old_fqname.fullname)
-                                item._save(
-                                    item.meta,
-                                    item.content.data,
-                                    names=working_name,
-                                    action=action,
-                                    comment=comment,
-                                    delete=delete,
-                                )
-                                new_name = working_name if len(working_name) > 1 else working_name[0]
-                                result.messages.append(
-                                    L_('The item "{name}" was renamed to "{new_name}".').format(
-                                        name=old_name, new_name=new_name
+                                with Item.create(old_fqname.fullname) as item:
+                                    item._save(
+                                        item.meta,
+                                        item.content.data,
+                                        names=working_name,
+                                        action=action,
+                                        comment=comment,
+                                        delete=delete,
                                     )
-                                )
-                                close_file(item.rev.data)
+                                    new_name = working_name if len(working_name) > 1 else working_name[0]
+                                    result.messages.append(
+                                        L_('The item "{name}" was renamed to "{new_name}".').format(
+                                            name=old_name, new_name=new_name
+                                        )
+                                    )
         return result
 
     def rename(self, names: str | list[str], comment: str = "") -> None:
@@ -1006,8 +1024,8 @@ class Item:
         result = ItemDeletionResult()
         result.itemnames += self.names
         action = DESTROY_ALL if destroy_item else DESTROY_REV
-        item_modified.send(current_app, fqname=self.fqname, action=action, data=self.rev.data, meta=self.meta)
-        close_file(self.rev.data)
+        with self:  # close the data before its file gets destroyed
+            item_modified.send(current_app, fqname=self.fqname, action=action, data=self.rev.data, meta=self.meta)
         if self.names:
             old_name = self.names if len(self.names) > 1 else self.names[0]
         else:
@@ -1020,7 +1038,6 @@ class Item:
             for subitem_name in subitem_names:
                 first_name = subitem_name[0] if isinstance(subitem_name, list) else subitem_name
                 item = Item.create(first_name, rev_id=CURRENT)
-                close_file(item.rev.data)
                 old_name = subitem_name if len(subitem_name) > 1 else subitem_name[0]
                 if flaskg.user.may.destroy(item.fqname):
                     item.rev.item.destroy_all_revisions()
@@ -1222,47 +1239,48 @@ class Item:
             meta[PARENTID] = currentrev.meta[REVID] if currentrev else meta[REVID]
             del meta[REVID]
 
-        if data is None:
+        with ExitStack() as stack:
             if currentrev is not None:
-                # we don't have (new) data, just copy the old one.
-                # a valid usecase of this is to just edit metadata.
-                data = currentrev.data
-            else:
-                data = b""
+                stack.enter_context(currentrev)
+            if data is None:
+                if currentrev is not None:
+                    # we don't have (new) data, just copy the old one.
+                    # a valid usecase of this is to just edit metadata.
+                    data = currentrev.data
+                else:
+                    data = b""
 
-        if isinstance(data, str):
-            data = self.handle_variables(data, meta)
-            charset = get_charset(meta[CONTENTTYPE])
-            data = data.encode(charset)
+            if isinstance(data, str):
+                data = self.handle_variables(data, meta)
+                charset = get_charset(meta[CONTENTTYPE])
+                data = data.encode(charset)
 
-        if isinstance(data, bytes):
-            data = BytesIO(data)
-        fqname, new_meta = storage_item.store_revision(
-            meta,
-            data,
-            overwrite=overwrite,
-            action=str(action),
-            contenttype_current=contenttype_current,
-            contenttype_guessed=contenttype_guessed,
-            return_meta=True,
-            return_rev=True,
-        )
-        if currentrev is None:
-            item_modified.send(current_app, fqname=fqname, action=action, new_data=data, new_meta=new_meta)
-        else:
-            item_modified.send(
-                current_app,
-                fqname=fqname,
-                action=action,
-                new_data=data,
-                new_meta=new_meta,
-                data=currentrev.data,
-                meta=currentrev.meta,
+            if isinstance(data, bytes):
+                data = BytesIO(data)
+            stack.callback(close_file, data)
+            fqname, new_meta = storage_item.store_revision(
+                meta,
+                data,
+                overwrite=overwrite,
+                action=str(action),
+                contenttype_current=contenttype_current,
+                contenttype_guessed=contenttype_guessed,
+                return_meta=True,
+                return_rev=True,
             )
-        if currentrev is not None:
-            close_file(currentrev.data)
-        close_file(data)
-        close_file(new_meta.revision.data)
+            stack.enter_context(new_meta.revision)
+            if currentrev is None:
+                item_modified.send(current_app, fqname=fqname, action=action, new_data=data, new_meta=new_meta)
+            else:
+                item_modified.send(
+                    current_app,
+                    fqname=fqname,
+                    action=action,
+                    new_data=data,
+                    new_meta=new_meta,
+                    data=currentrev.data,
+                    meta=currentrev.meta,
+                )
         return new_meta[REVID], new_meta[SIZE]
 
     def handle_variables(self, data: str, meta) -> str:
@@ -1663,8 +1681,7 @@ class Default(Contentful):
                 flash(_("No preview available for empty items."), "error")
                 return None, None
 
-            old_item = Item.create(self.fqname.fullname, rev_id=CURRENT, contenttype=self.contenttype)
-            try:
+            with Item.create(self.fqname.fullname, rev_id=CURRENT, contenttype=self.contenttype) as old_item:
                 if isinstance(item.content, Text):
                     old_text = old_item.content.data
                     old_text = Text(old_item.contenttype, item=old_item).data_storage_to_internal(old_text)
@@ -1682,8 +1699,6 @@ class Default(Contentful):
                 )
                 preview_rendered = item.content.render_data(render_context)
                 return preview_diffs, preview_rendered
-            finally:
-                close_file(old_item.rev.data)
 
         preview_supported = isinstance(item.content, Text)
 
@@ -1788,12 +1803,11 @@ class Default(Contentful):
                             # but bot (as in load testing) may post without prior get
                             u_name, i_id, i_name, rev_number, save_time, rev_id = draft
                             if not rev_id == "new-item":
-                                original_item = Item.create(
+                                with Item.create(
                                     self.fqname.fullname, rev_id=rev_id, contenttype=self.contenttype
-                                )
-                                charset = get_charset(original_item.contenttype)
-                                original_text = original_item.rev.data.read().decode(charset)
-                                close_file(original_item.rev.data)
+                                ) as original_item:
+                                    charset = get_charset(original_item.contenttype)
+                                    original_text = original_item.rev.data.read().decode(charset)
                             else:
                                 original_text = ""
                             if original_text == data and not self.meta_changed(item.meta):
@@ -1808,11 +1822,11 @@ class Default(Contentful):
                                 # we have conflict - someone else has saved item since this edit started,
                                 # create and save 3-way diff,
                                 # give user error message to fix it
-                                saved_item = Item.create(
+                                with Item.create(
                                     self.fqname.fullname, rev_id=CURRENT, contenttype=self.contenttype
-                                )
-                                charset = get_charset(saved_item.contenttype)
-                                saved_text = saved_item.content.data.decode(charset)
+                                ) as saved_item:
+                                    charset = get_charset(saved_item.contenttype)
+                                    saved_text = saved_item.content.data.decode(charset)
                                 data3 = diff3.text_merge(original_text, saved_text, data)
                                 data = data3
                                 comment = _("CONFLICT ") + comment or ""
@@ -1831,7 +1845,6 @@ class Default(Contentful):
                         edit_utils.cursor_close()
                         abort(403)
                     else:
-                        close_file(self.rev.data)
                         edit_utils.delete_draft()
                         if current_app.cfg.edit_locking_policy == LOCK:
                             locked_msg = edit_utils.unlock_item()
@@ -1850,7 +1863,6 @@ class Default(Contentful):
             edit_rows = str(flaskg.user.profile._meta[EDIT_ROWS])
         else:
             edit_rows = str(flaskg.user.profile._defaults[EDIT_ROWS])
-        close_file(self.rev.data)
         draft_data = None
         if not request.values.get("preview"):
             # request is +Modify GET, check for abandoned draft

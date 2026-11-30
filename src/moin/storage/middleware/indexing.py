@@ -82,7 +82,7 @@ from moin.storage.middleware.routing import Backend
 from moin.storage.middleware.validation import ContentMetaSchema, UserMetaSchema, validate_data
 from moin.storage.types import Document, ItemData, MetaData, ValidationState
 from moin.themes import utctimestamp
-from moin.utils import close_file, utcfromtimestamp
+from moin.utils import utcfromtimestamp
 from moin.utils.iri import Iri
 from moin.utils.mime import Type, type_moin_document, type_text_plain
 from moin.utils.names import CompositeName, parent_names, split_fqname
@@ -753,10 +753,8 @@ class IndexingMiddleware:
             for backend_name, revid in revids:
                 if mode in ["add", "update"]:
                     meta, data = self.backend.retrieve(backend_name, revid)
-                    try:
+                    with data:
                         content = convert_to_indexable(meta, data, is_new=False)
-                    finally:
-                        close_file(data)
                     doc = backend_to_index(meta, content, schema, backend_name)
                 if mode == "update":
                     writer.update_document(**doc)

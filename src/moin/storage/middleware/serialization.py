@@ -25,7 +25,6 @@ from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.storage.backends.stores import Backend
 from moin.storage.backends._util import TrackingFileWrapper
-from moin.utils import close_file
 
 from moin import log
 
@@ -84,35 +83,33 @@ def correcting_rev_iter(backend: Backend):
             # lower level backends have simple revids
             meta, data = backend.retrieve(revid)
 
-        if REV_NUMBER not in meta:
-            issues.append(f"{REV_NUMBER}_error {get_rev_str(meta)}: missing revision number")
-            meta[REV_NUMBER] = -1
+        with data:
+            if REV_NUMBER not in meta:
+                issues.append(f"{REV_NUMBER}_error {get_rev_str(meta)}: missing revision number")
+                meta[REV_NUMBER] = -1
 
-        if ITEMTYPE not in meta:
-            itemtype = ITEMTYPE_DEFAULT
-            if meta.get(NAMESPACE) == NAMESPACE_USERPROFILES:
-                itemtype = ITEMTYPE_USERPROFILE
-            issues.append(f"{ITEMTYPE}_error {get_rev_str(meta)}: missing itemtype ({itemtype})")
-            meta[ITEMTYPE] = itemtype
+            if ITEMTYPE not in meta:
+                itemtype = ITEMTYPE_DEFAULT
+                if meta.get(NAMESPACE) == NAMESPACE_USERPROFILES:
+                    itemtype = ITEMTYPE_USERPROFILE
+                issues.append(f"{ITEMTYPE}_error {get_rev_str(meta)}: missing itemtype ({itemtype})")
+                meta[ITEMTYPE] = itemtype
 
-        tfw = TrackingFileWrapper(data)
-        while tfw.read(64 * 1024):
-            pass
-        if tfw.size != meta[SIZE]:
-            issues.append(f"{SIZE}_error {get_rev_str(meta)} meta_size: {meta[SIZE]} real_size: {tfw.size}")
-            meta[SIZE] = tfw.size
-        if (real_hash := tfw.hash.hexdigest()) != meta[HASH_ALGORITHM]:
-            issues.append(
-                f"{HASH_ALGORITHM}_error {get_rev_str(meta)} meta_{HASH_ALGORITHM}: {meta[HASH_ALGORITHM]} "
-                f"real_{HASH_ALGORITHM}: {real_hash}"
-            )
-            meta[HASH_ALGORITHM] = real_hash
-        data.seek(0)
+            tfw = TrackingFileWrapper(data)
+            while tfw.read(64 * 1024):
+                pass
+            if tfw.size != meta[SIZE]:
+                issues.append(f"{SIZE}_error {get_rev_str(meta)} meta_size: {meta[SIZE]} real_size: {tfw.size}")
+                meta[SIZE] = tfw.size
+            if (real_hash := tfw.hash.hexdigest()) != meta[HASH_ALGORITHM]:
+                issues.append(
+                    f"{HASH_ALGORITHM}_error {get_rev_str(meta)} meta_{HASH_ALGORITHM}: {meta[HASH_ALGORITHM]} "
+                    f"real_{HASH_ALGORITHM}: {real_hash}"
+                )
+                meta[HASH_ALGORITHM] = real_hash
+            data.seek(0)
 
-        try:
             yield meta, data, issues
-        finally:
-            close_file(data)
 
 
 def serialize_iter(backend):
