@@ -52,7 +52,6 @@ from __future__ import annotations
 
 from typing import Any, Generator, Iterator, TYPE_CHECKING
 
-import gc
 import io
 import os
 import re
@@ -1515,7 +1514,6 @@ class Item(PropertiesMixin):
         assert meta[REVID] == revid
 
         self.indexer.index_revision(meta, content, backend_name, force_latest=not overwrite)
-        gc.collect()  # triggers close of index files from is_latest search
         if not overwrite:
             self._current = self.indexer.get_document(revid=revid, retry=True)
 
