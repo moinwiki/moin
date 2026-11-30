@@ -103,6 +103,10 @@ class Backend:
         meta, data = backend.retrieve(revid)
         return meta, data
 
+    def retrieve_meta(self, backend_name: str, revid: str) -> MetaData:
+        backend = self.backends[backend_name]
+        return backend.retrieve_meta(revid)
+
     # writing part
     def create(self):
         for backend in self.backends.values():

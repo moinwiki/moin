@@ -82,7 +82,7 @@ from moin.storage.middleware.routing import Backend
 from moin.storage.middleware.validation import ContentMetaSchema, UserMetaSchema, validate_data
 from moin.storage.types import Document, ItemData, MetaData, ValidationState
 from moin.themes import utctimestamp
-from moin.utils import utcfromtimestamp
+from moin.utils import close_file, utcfromtimestamp
 from moin.utils.iri import Iri
 from moin.utils.mime import Type, type_moin_document, type_text_plain
 from moin.utils.names import CompositeName, parent_names, split_fqname
@@ -699,7 +699,7 @@ class IndexingMiddleware:
                     latest_backend_revid = latest_backends_revids[0]
                     # we must fetch from backend because schema for idx_name is different than for ALL_REVS
                     # (and we can't be sure we have all fields stored, too)
-                    meta, _ = self.backend.retrieve(*latest_backend_revid)
+                    meta = self.backend.retrieve_meta(*latest_backend_revid)
                     # we only use meta (not data), because we do not want to transform data->content again (this
                     # is potentially expensive) as we already have the transformed content stored in ALL_REVS index:
                     with self.ix[ALL_REVS].searcher() as searcher:
@@ -753,7 +753,10 @@ class IndexingMiddleware:
             for backend_name, revid in revids:
                 if mode in ["add", "update"]:
                     meta, data = self.backend.retrieve(backend_name, revid)
-                    content = convert_to_indexable(meta, data, is_new=False)
+                    try:
+                        content = convert_to_indexable(meta, data, is_new=False)
+                    finally:
+                        close_file(data)
                     doc = backend_to_index(meta, content, schema, backend_name)
                 if mode == "update":
                     writer.update_document(**doc)
@@ -1601,6 +1604,14 @@ class Revision(PropertiesMixin):
         self._data = data
         return meta, data
 
+    def _load_meta(self):
+        """
+        Load only the metadata from the backend, without opening the data.
+        """
+        meta = self.backend.retrieve_meta(self.backend_name, self.revid)  # raises KeyError if rev does not exist
+        self.meta = Meta(self, self._doc, meta)
+        return meta
+
     @property
     def data(self) -> ItemData:
         if self._data is None:
@@ -1648,7 +1659,7 @@ class Meta(Mapping):
 
     def __iter__(self):
         if not self._meta:
-            self._meta, _ = self.revision._load()
+            self._meta = self.revision._load_meta()
         return iter(self._meta)
 
     def __getitem__(self, key):
@@ -1664,7 +1675,7 @@ class Meta(Mapping):
                 value = utctimestamp(value)
             return value
         else:
-            self._meta, _ = self.revision._load()
+            self._meta = self.revision._load_meta()
             return self._meta[key]
 
     def __hash__(self):

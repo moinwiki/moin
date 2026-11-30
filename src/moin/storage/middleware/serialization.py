@@ -25,6 +25,7 @@ from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.storage.backends.stores import Backend
 from moin.storage.backends._util import TrackingFileWrapper
+from moin.utils import close_file
 
 from moin import log
 
@@ -108,7 +109,10 @@ def correcting_rev_iter(backend: Backend):
             meta[HASH_ALGORITHM] = real_hash
         data.seek(0)
 
-        yield meta, data, issues
+        try:
+            yield meta, data, issues
+        finally:
+            close_file(data)
 
 
 def serialize_iter(backend):

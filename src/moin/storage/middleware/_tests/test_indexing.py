@@ -572,6 +572,22 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
         with pytest.raises(ValueError):
             rev.data.read()
 
+    def test_meta_does_not_open_data(self):
+        item_name = "foo"
+        data = b"some test content"
+        item = self.get_item(item_name)
+        revid = self.store_revision(item, data).revid
+        rev = self.get_item(item_name).get_revision(revid)
+        # a key not in the index makes Meta load the metadata from the backend:
+        assert "no_such_key" not in rev.meta
+        assert rev._data is None  # loading the metadata did not open the data
+        rev = self.get_item(item_name).get_revision(revid)
+        # iterating the metadata also loads it from the backend:
+        assert dict(rev.meta)[ADDRESS] == "127.0.0.1"
+        assert rev._data is None
+        with rev:
+            assert rev.data.read() == data
+
     def test_indexed_content(self):
         # TODO: this is a very simple check that assumes that data is put 1:1
         # into index' CONTENT field.

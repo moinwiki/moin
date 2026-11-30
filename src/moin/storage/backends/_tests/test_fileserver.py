@@ -65,6 +65,7 @@ class TestFileServerBackend(BackendTestBase):
         result = set()
         for i in self.be:
             meta, data = self.be.retrieve(i)
+            assert self.be.retrieve_meta(i) == meta
             # We do not want to check some meta values
             del meta[MTIME]
             del meta[HASH_ALGORITHM]

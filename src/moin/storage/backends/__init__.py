@@ -67,7 +67,20 @@ class BackendBase(metaclass=ABCMeta):
     def retrieve(self, metaid: str) -> Any:
         """
         Return meta and data related to metaid.
+
+        The caller owns the returned data (often an open file) and must close it.
         """
+
+    def retrieve_meta(self, metaid: str) -> Any:
+        """
+        Return only the meta related to metaid.
+
+        Backends should override this if they can get the meta without opening the data.
+        """
+        meta, data = self.retrieve(metaid)
+        if hasattr(data, "close"):
+            data.close()
+        return meta
 
     @abstractmethod
     def store(self, meta, data) -> str:

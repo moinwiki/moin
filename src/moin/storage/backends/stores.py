@@ -149,6 +149,10 @@ class Backend(BackendBase):
         return meta, data
 
     @override
+    def retrieve_meta(self, metaid: str) -> MetaData:
+        return self._get_meta(metaid)
+
+    @override
     def store(self, meta: MetaData, data) -> str:
         self._ensure_mutable()
 
