@@ -96,7 +96,7 @@ from moin.mail.sendmail import encodeSpamSafeEmail
 from moin.signalling import item_modified
 from moin.storage.middleware.exceptions import AccessDenied
 from moin.themes import render_template
-from moin.utils import close_file, diff3, rev_navigation, contain_identical_values, show_time, split_string
+from moin.utils import diff3, rev_navigation, contain_identical_values, show_time, split_string
 from moin.utils.diff_html import diff as html_diff
 from moin.utils.edit_locking import Edit_Utils
 from moin.utils.interwiki import url_for_item
@@ -1256,8 +1256,8 @@ class Item:
                 data = data.encode(charset)
 
             if isinstance(data, bytes):
-                data = BytesIO(data)
-            stack.callback(close_file, data)
+                data = stack.enter_context(BytesIO(data))
+            # a file passed in by the caller is closed by the caller
             fqname, new_meta = storage_item.store_revision(
                 meta,
                 data,
