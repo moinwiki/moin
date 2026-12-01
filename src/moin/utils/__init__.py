@@ -16,7 +16,6 @@ import re
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from io import BytesIO
 from moin.error import ConfigurationError
 
 # Set pickle protocol; see https://docs.python.org/lib/node64.html
@@ -104,19 +103,6 @@ def rangelist(numbers):
     if pattern[-1] in ",-":
         return pattern[1:-1]
     return pattern[1:]
-
-
-def close_file(f):
-    """
-    Close a file so a Windows-based server can delete a recently viewed item's file.
-
-    If not closed, attempts to delete an open file (before garbage collection removes it)
-    will result in an error:
-        The process cannot access the file because it is being used by another process.
-    """
-    # Some tests reuse BytesIO objects and will fail with I/O operation on closed file.
-    if hasattr(f, "close") and not f.closed and not isinstance(f, BytesIO):
-        f.close()
 
 
 def utcfromtimestamp(timestamp):

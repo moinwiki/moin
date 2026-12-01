@@ -37,6 +37,8 @@ class BackendTestBase(WithBE):
     def test_getrevision_raises(self):
         with pytest.raises(KeyError):
             self.be.retrieve("doesnotexist")
+        with pytest.raises(KeyError):
+            self.be.retrieve_meta("doesnotexist")
 
     def test_iter(self):
         assert list(self.be) == []
@@ -65,9 +67,12 @@ class MutableBackendTestBase(BackendTestBase):
         assert m == meta
         assert d.read() == data
         d.close()
+        assert self.be.retrieve_meta(metaid) == meta
         self.be.remove(metaid, destroy_data=True)
         with pytest.raises(KeyError):
             self.be.retrieve(metaid)
+        with pytest.raises(KeyError):
+            self.be.retrieve_meta(metaid)
 
     def test_store_check_size(self):
         # no size

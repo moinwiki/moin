@@ -52,7 +52,6 @@ from __future__ import annotations
 
 from typing import Any, Generator, Iterator, TYPE_CHECKING
 
-import gc
 import io
 import os
 import re
@@ -526,6 +525,10 @@ class IndexingMiddleware:
     # searcher per index alive for the duration of the (app/request) context
     # and reuse it for all read-only lookups. Writers invalidate the cache so
     # reads following a write in the same context still see fresh data.
+    #
+    # flaskg._whoosh_searchers: {idx_name: searcher} - the current searchers
+    # flaskg._whoosh_searcher_users: {id(searcher): count} - active "with self._searcher()" blocks
+    # flaskg._whoosh_retired_searchers: {id(searcher): searcher} - invalidated, but still in use
 
     def _searcher_cache(self, create: bool = True):
         """
@@ -543,7 +546,8 @@ class IndexingMiddleware:
         if cache is None and create:
             cache = {}
             flaskg._whoosh_searchers = cache
-            flaskg._whoosh_retired_searchers = []
+            flaskg._whoosh_searcher_users = {}
+            flaskg._whoosh_retired_searchers = {}
         return cache
 
     @contextmanager
@@ -565,23 +569,50 @@ class IndexingMiddleware:
         if searcher is None:
             searcher = self.ix[idx_name].searcher()
             cache[idx_name] = searcher
-        yield searcher
+        users = flaskg._whoosh_searcher_users
+        retired = flaskg._whoosh_retired_searchers
+        key = id(searcher)  # unique while we hold the searcher
+        users[key] = users.get(key, 0) + 1
+        try:
+            yield searcher
+        finally:
+            count = users.get(key, 0) - 1
+            if count > 0:
+                users[key] = count
+            else:
+                users.pop(key, None)
+                if retired.pop(key, None) is not None:
+                    # it was invalidated while we used it and we were the last user
+                    self._close_searcher(searcher)
+
+    @staticmethod
+    def _close_searcher(searcher) -> None:
+        try:
+            searcher.close()
+        except Exception as e:  # closing must never break the caller
+            logging.debug("closing cached searcher failed: %s", e)
 
     def invalidate_searchers(self):
         """
         Drop cached searchers after an index write so later reads reopen and
         see fresh data.
 
-        The searchers are NOT closed here, only retired: a read helper may still
-        be lazily iterating one (e.g. a documents() generator that writes while
-        iterating). Closing it now would raise ReaderClosed; instead we keep it
-        open until close_searchers() runs at teardown. Reads after this point
-        open new searchers reflecting the write.
+        Searchers that are not in use are closed right away. A searcher still in
+        use (e.g. by a documents() generator that writes while iterating) is only
+        retired: closing it now would raise ReaderClosed. It is closed when its
+        last user is done, or by close_searchers() at teardown. Reads after this
+        point open new searchers reflecting the write.
         """
         cache = self._searcher_cache(create=False)
         if not cache:
             return
-        flaskg._whoosh_retired_searchers.extend(cache.values())
+        users = flaskg._whoosh_searcher_users
+        retired = flaskg._whoosh_retired_searchers
+        for searcher in cache.values():
+            if users.get(id(searcher)):
+                retired[id(searcher)] = searcher
+            else:
+                self._close_searcher(searcher)
         cache.clear()
 
     def close_searchers(self):
@@ -593,14 +624,13 @@ class IndexingMiddleware:
         cache = self._searcher_cache(create=False)
         if cache is None:
             return
-        searchers = list(cache.values()) + list(getattr(flaskg, "_whoosh_retired_searchers", []))
+        retired = flaskg._whoosh_retired_searchers
+        searchers = list(cache.values()) + list(retired.values())
         cache.clear()
-        flaskg._whoosh_retired_searchers = []
+        retired.clear()
+        flaskg._whoosh_searcher_users.clear()
         for searcher in searchers:
-            try:
-                searcher.close()
-            except Exception as e:  # closing must never break the caller
-                logging.debug("closing cached searcher failed: %s", e)
+            self._close_searcher(searcher)
 
     def create(self, tmp=False):
         """
@@ -699,7 +729,7 @@ class IndexingMiddleware:
                     latest_backend_revid = latest_backends_revids[0]
                     # we must fetch from backend because schema for idx_name is different than for ALL_REVS
                     # (and we can't be sure we have all fields stored, too)
-                    meta, _ = self.backend.retrieve(*latest_backend_revid)
+                    meta = self.backend.retrieve_meta(*latest_backend_revid)
                     # we only use meta (not data), because we do not want to transform data->content again (this
                     # is potentially expensive) as we already have the transformed content stored in ALL_REVS index:
                     with self.ix[ALL_REVS].searcher() as searcher:
@@ -753,7 +783,8 @@ class IndexingMiddleware:
             for backend_name, revid in revids:
                 if mode in ["add", "update"]:
                     meta, data = self.backend.retrieve(backend_name, revid)
-                    content = convert_to_indexable(meta, data, is_new=False)
+                    with data:
+                        content = convert_to_indexable(meta, data, is_new=False)
                     doc = backend_to_index(meta, content, schema, backend_name)
                 if mode == "update":
                     writer.update_document(**doc)
@@ -1514,7 +1545,6 @@ class Item(PropertiesMixin):
         assert meta[REVID] == revid
 
         self.indexer.index_revision(meta, content, backend_name, force_latest=not overwrite)
-        gc.collect()  # triggers close of index files from is_latest search
         if not overwrite:
             self._current = self.indexer.get_document(revid=revid, retry=True)
 
@@ -1601,6 +1631,14 @@ class Revision(PropertiesMixin):
         self._data = data
         return meta, data
 
+    def _load_meta(self):
+        """
+        Load only the metadata from the backend, without opening the data.
+        """
+        meta = self.backend.retrieve_meta(self.backend_name, self.revid)  # raises KeyError if rev does not exist
+        self.meta = Meta(self, self._doc, meta)
+        return meta
+
     @property
     def data(self) -> ItemData:
         if self._data is None:
@@ -1648,7 +1686,7 @@ class Meta(Mapping):
 
     def __iter__(self):
         if not self._meta:
-            self._meta, _ = self.revision._load()
+            self._meta = self.revision._load_meta()
         return iter(self._meta)
 
     def __getitem__(self, key):
@@ -1664,7 +1702,7 @@ class Meta(Mapping):
                 value = utctimestamp(value)
             return value
         else:
-            self._meta, _ = self.revision._load()
+            self._meta = self.revision._load_meta()
             return self._meta[key]
 
     def __hash__(self):

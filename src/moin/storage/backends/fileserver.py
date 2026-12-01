@@ -201,6 +201,12 @@ class Backend(BackendBase):
         return meta, data
 
     @override
+    def retrieve_meta(self, metaid: str) -> dict[str, Any]:
+        key = self._decode(metaid)
+        itemname, path = self._mkpath(key)
+        return self._get_meta(itemname, path)
+
+    @override
     def store(self, meta: dict[str, Any], data) -> str:
         raise ReadOnlyBackendError("backend is read-only!")
 

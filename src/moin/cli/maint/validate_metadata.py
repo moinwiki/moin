@@ -100,34 +100,39 @@ def ValidateMetadata(
                 prev_rev_data = rev_data
 
             for rev_data in [r for r in rev_datum if r.issues]:
-                bad = True
                 meta, data = backend.retrieve(rev_data.rev_id)
-                rev_str = get_rev_str(meta)
-                if verbose:
-                    for issue in rev_data.issues:
-                        if issue == "parentid_error":
-                            print(
-                                f"{issue} {rev_str} meta_parentid: {meta.get(PARENTID)} "
-                                f"correct_parentid: {rev_data.parent_id} "
-                                f"meta_revision_number: {meta.get(REV_NUMBER)}"
-                            )
-                        else:  # issue == 'revision_number_error'
-                            print(
-                                f"{issue} {rev_str} meta_revision_number: {meta.get(REV_NUMBER)} "
-                                f"correct_revision_number: {rev_data.rev_number}"
-                            )
-                if rev_data.parent_id:
-                    meta[PARENTID] = rev_data.parent_id
-                else:
-                    try:
-                        del meta[PARENTID]
-                    except KeyError:
-                        pass
-                meta[REV_NUMBER] = rev_data.rev_number
-                _fix_if_bad(bad, meta, data, bad_revids, fix, backend)
+                with data:
+                    _fix_rev_data(rev_data, meta, data, bad_revids, verbose, fix, backend)
 
     print(f'{len(bad_revids)} items with invalid metadata found{" and fixed" if fix else ""}')
     return bad_revids
+
+
+def _fix_rev_data(rev_data, meta, data, bad_revids, verbose, fix, backend):
+    """Fix the parentid and revision number of one revision (if fix is True)."""
+    rev_str = get_rev_str(meta)
+    if verbose:
+        for issue in rev_data.issues:
+            if issue == "parentid_error":
+                print(
+                    f"{issue} {rev_str} meta_parentid: {meta.get(PARENTID)} "
+                    f"correct_parentid: {rev_data.parent_id} "
+                    f"meta_revision_number: {meta.get(REV_NUMBER)}"
+                )
+            else:  # issue == 'revision_number_error'
+                print(
+                    f"{issue} {rev_str} meta_revision_number: {meta.get(REV_NUMBER)} "
+                    f"correct_revision_number: {rev_data.rev_number}"
+                )
+    if rev_data.parent_id:
+        meta[PARENTID] = rev_data.parent_id
+    else:
+        try:
+            del meta[PARENTID]
+        except KeyError:
+            pass
+    meta[REV_NUMBER] = rev_data.rev_number
+    _fix_if_bad(True, meta, data, bad_revids, fix, backend)
 
 
 @click.group(cls=FlaskGroup, create_app=create_app)

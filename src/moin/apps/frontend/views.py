@@ -111,7 +111,7 @@ from moin.storage.middleware.exceptions import AccessDenied
 from moin.storage.middleware.validation import validate_data
 from moin.themes import render_template, contenttype_to_class, get_editor_info
 from moin.user import create_user, normalize_username, search_users, User
-from moin.utils import crypto, rev_navigation, close_file, show_time, utcfromtimestamp
+from moin.utils import crypto, rev_navigation, show_time, utcfromtimestamp
 from moin.utils.crypto import make_uuid, hash_hexdigest
 from moin.utils.interwiki import url_for_item
 from moin.utils.markup import safe_markup
@@ -717,12 +717,12 @@ def show_item(item_name: str, rev: str) -> ResponseBase | str:
         fqname = fqname.get_root_fqname()
         return redirect(url_for_item(fqname))
     try:
-        item = Item.create(item_name, rev_id=rev)
-        if item.itemtype != ITEMTYPE_NONEXISTENT:
-            flaskg.user.add_trail(item_name, aliases=item.meta.revision.fqnames)
-        item_is_deleted = flash_if_item_deleted(item_name, rev, item)
-        item_may = get_item_permissions(fqname, item)
-        result = item.do_show(rev, item_is_deleted=item_is_deleted, item_may=item_may)
+        with Item.create(item_name, rev_id=rev) as item:
+            if item.itemtype != ITEMTYPE_NONEXISTENT:
+                flaskg.user.add_trail(item_name, aliases=item.meta.revision.fqnames)
+            item_is_deleted = flash_if_item_deleted(item_name, rev, item)
+            item_may = get_item_permissions(fqname, item)
+            result = item.do_show(rev, item_is_deleted=item_is_deleted, item_may=item_may)
     except AccessDenied:
         abort(403)
     except FieldNotUniqueError:
@@ -736,7 +736,6 @@ def show_item(item_name: str, rev: str) -> ResponseBase | str:
             fqname=fqname,
             fq_names=fq_names,
         )
-    close_file(item.rev.data)
     return result
 
 
@@ -773,47 +772,47 @@ def indexable(item_name, rev):
 
 @presenter("highlight")
 def highlight_item(item):
-    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
-    item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
-    item_may = get_item_permissions(item.fqname, item)
-    try:
+    with item:
+        rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
+        item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
+        item_may = get_item_permissions(item.fqname, item)
+        try:
+            ret = render_template(
+                "highlight.html",
+                item=item,
+                item_name=item.name,
+                fqname=item.fqname,
+                data_text=safe_markup(item.content.render_data_highlight()),
+                rev=item.rev,
+                rev_navigation_ids_dates=rev_navigation_ids_dates,
+                meta=item._meta_info(),
+                item_is_deleted=item_is_deleted,
+                may=item_may,
+            )
+        except UnicodeDecodeError:
+            return _crash(item, None, None)
+        return ret
+
+
+@presenter("meta", add_trail=True)
+def show_item_meta(item):
+    with item:
+        rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
+        item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
+        item_may = get_item_permissions(item.fqname, item)
         ret = render_template(
-            "highlight.html",
+            "meta.html",
             item=item,
             item_name=item.name,
             fqname=item.fqname,
-            data_text=safe_markup(item.content.render_data_highlight()),
             rev=item.rev,
+            contenttype=item.contenttype,
             rev_navigation_ids_dates=rev_navigation_ids_dates,
             meta=item._meta_info(),
             item_is_deleted=item_is_deleted,
             may=item_may,
         )
-    except UnicodeDecodeError:
-        return _crash(item, None, None)
-    close_file(item.meta.revision.data)
-    return ret
-
-
-@presenter("meta", add_trail=True)
-def show_item_meta(item):
-    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
-    item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
-    item_may = get_item_permissions(item.fqname, item)
-    ret = render_template(
-        "meta.html",
-        item=item,
-        item_name=item.name,
-        fqname=item.fqname,
-        rev=item.rev,
-        contenttype=item.contenttype,
-        rev_navigation_ids_dates=rev_navigation_ids_dates,
-        meta=item._meta_info(),
-        item_is_deleted=item_is_deleted,
-        may=item_may,
-    )
-    close_file(item.meta.revision.data)
-    return ret
+        return ret
 
 
 @frontend.route("/+content/+<rev>/<itemname:item_name>")
@@ -983,16 +982,16 @@ def modify_item(item_name):
         abort(403)
     if not flaskg.user.may.write(item_name):
         abort(403)
-    item_may = get_item_permissions(item_name, item)
-    try:
-        ret = item.do_modify(item_may=item_may)
-    except ValueError as err:
-        # user may have changed or deleted namespace, contenttype... causing meta data validation failure
-        # or data unicode validation failed
-        flash(str(err), "error")
-        return redirect(url_for_item(item_name))
-    close_file(item.rev.data)
-    return ret
+    with item:
+        item_may = get_item_permissions(item_name, item)
+        try:
+            ret = item.do_modify(item_may=item_may)
+        except ValueError as err:
+            # user may have changed or deleted namespace, contenttype... causing meta data validation failure
+            # or data unicode validation failed
+            flash(str(err), "error")
+            return redirect(url_for_item(item_name))
+        return ret
 
 
 class TargetChangeForm(BaseChangeForm):
@@ -1072,26 +1071,25 @@ def revert_item(item_name, rev):
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    if request.method in ["GET", "HEAD"]:
-        form = RevertItemForm.from_defaults()
-    elif request.method == "POST":
-        form = RevertItemForm.from_flat(request.form)
-        state = dict(fqname=item.fqname, meta=dict(item.meta))
-        if form.validate(state):
-            item.revert(form["comment"])
-            close_file(item.rev.data)
-            name = CompositeName(item.fqname.namespace, NAME_EXACT, item.name)
-            return redirect(url_for_item(name))
-    ret = render_template(
-        "revert.html",
-        item=item,
-        fqname=item.fqname,
-        rev_id=rev,
-        form=form,
-        data_rendered=safe_markup(item.content.render_data()),
-    )
-    close_file(item.rev.data)
-    return ret
+    with item:
+        if request.method in ["GET", "HEAD"]:
+            form = RevertItemForm.from_defaults()
+        elif request.method == "POST":
+            form = RevertItemForm.from_flat(request.form)
+            state = dict(fqname=item.fqname, meta=dict(item.meta))
+            if form.validate(state):
+                item.revert(form["comment"])
+                name = CompositeName(item.fqname.namespace, NAME_EXACT, item.name)
+                return redirect(url_for_item(name))
+        ret = render_template(
+            "revert.html",
+            item=item,
+            fqname=item.fqname,
+            rev_id=rev,
+            form=form,
+            data_rendered=safe_markup(item.content.render_data()),
+        )
+        return ret
 
 
 @frontend.route("/+rename/<itemname:item_name>", methods=["GET", "POST"])
@@ -1104,48 +1102,47 @@ def rename_item(item_name):
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    item_may = get_item_permissions(item_name, item)
-    subitem_names = []
-    if request.method in ["GET", "HEAD"]:
-        form = RenameItemForm.from_defaults()
-        form["target"] = ", ".join(item.names)
-        subitems = item.get_subitem_revs()
-        item_names = tuple(x + "/" for x in item.names)
-        subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_names)]
-    elif request.method == "POST":
-        form = RenameItemForm.from_flat(request.form)
-        target = form["target"]
-        targets = [x.strip() for x in str(target).split(",") if x]
-        alt_meta = {}
-        alt_meta[NAME] = targets
-        alt_meta[NAMESPACE] = item.meta[NAMESPACE]
+    with item:
+        item_may = get_item_permissions(item_name, item)
+        subitem_names = []
+        if request.method in ["GET", "HEAD"]:
+            form = RenameItemForm.from_defaults()
+            form["target"] = ", ".join(item.names)
+            subitems = item.get_subitem_revs()
+            item_names = tuple(x + "/" for x in item.names)
+            subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_names)]
+        elif request.method == "POST":
+            form = RenameItemForm.from_flat(request.form)
+            target = form["target"]
+            targets = [x.strip() for x in str(target).split(",") if x]
+            alt_meta = {}
+            alt_meta[NAME] = targets
+            alt_meta[NAMESPACE] = item.meta[NAMESPACE]
 
-        if form.validate(alt_meta, item.meta[ITEMID]):
-            comment = form["comment"].value
-            try:
-                fqname = CompositeName(item.fqname.namespace, item.fqname.field, targets[0])
-                item.rename(targets, comment)
-                close_file(item.meta.revision.data)
-                # the item was successfully renamed, show it with new name or first name if list
-                return redirect(url_for_item(fqname))
-            except NameNotUniqueError as e:
-                flash(str(e), "error")
-            except MissingParentError as e:
-                flash(str(e), "error")
-    ret = render_template(
-        "rename.html",
-        item=item,
-        item_name=item_name,
-        item_names=item.names,
-        subitem_names=subitem_names,
-        fqname=item.fqname,
-        form=form,
-        data_rendered=safe_markup(item.content.render_data()),
-        len=len,
-        may=item_may,
-    )
-    close_file(item.meta.revision.data)
-    return ret
+            if form.validate(alt_meta, item.meta[ITEMID]):
+                comment = form["comment"].value
+                try:
+                    fqname = CompositeName(item.fqname.namespace, item.fqname.field, targets[0])
+                    item.rename(targets, comment)
+                    # the item was successfully renamed, show it with new name or first name if list
+                    return redirect(url_for_item(fqname))
+                except NameNotUniqueError as e:
+                    flash(str(e), "error")
+                except MissingParentError as e:
+                    flash(str(e), "error")
+        ret = render_template(
+            "rename.html",
+            item=item,
+            item_name=item_name,
+            item_names=item.names,
+            subitem_names=subitem_names,
+            fqname=item.fqname,
+            form=form,
+            data_rendered=safe_markup(item.content.render_data()),
+            len=len,
+            may=item_may,
+        )
+        return ret
 
 
 @frontend.route("/+delete/<itemname:item_name>", methods=["GET", "POST"])
@@ -1158,40 +1155,39 @@ def delete_item(item_name):
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    item_may = get_item_permissions(item_name, item)
-    subitem_names = []
-    if request.method in ["GET", "HEAD"]:
-        form = DeleteItemForm.from_defaults()
-        subitems = list(item.get_subitem_revs())
-        item_names = tuple(x + "/" for x in item.names)
-        subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_names)]
+    with item:
+        item_may = get_item_permissions(item_name, item)
+        subitem_names = []
+        if request.method in ["GET", "HEAD"]:
+            form = DeleteItemForm.from_defaults()
+            subitems = list(item.get_subitem_revs())
+            item_names = tuple(x + "/" for x in item.names)
+            subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_names)]
 
-        data_rendered = safe_markup(item.content.render_data())
-        alias_names = set(item.names) - {item_name}
-    elif request.method == "POST":
-        form = DeleteItemForm.from_flat(request.form)
-        if form.validate():
-            comment = form["comment"].value
-            do_subitems = form["delete_subitems"].value
-            try:
-                item.delete(comment, do_subitems=do_subitems)
-            except AccessDenied:
-                abort(403)
-            close_file(item.meta.revision.data)
-            return redirect(url_for_item(item_name))
-    ret = render_template(
-        "delete.html",
-        item=item,
-        item_name=item_name,
-        alias_names=tuple(alias_names),
-        subitem_names=subitem_names,
-        fqname=split_fqname(item_name),
-        form=form,
-        data_rendered=data_rendered,
-        may=item_may,
-    )
-    close_file(item.rev.data)
-    return ret
+            data_rendered = safe_markup(item.content.render_data())
+            alias_names = set(item.names) - {item_name}
+        elif request.method == "POST":
+            form = DeleteItemForm.from_flat(request.form)
+            if form.validate():
+                comment = form["comment"].value
+                do_subitems = form["delete_subitems"].value
+                try:
+                    item.delete(comment, do_subitems=do_subitems)
+                except AccessDenied:
+                    abort(403)
+                return redirect(url_for_item(item_name))
+        ret = render_template(
+            "delete.html",
+            item=item,
+            item_name=item_name,
+            alias_names=tuple(alias_names),
+            subitem_names=subitem_names,
+            fqname=split_fqname(item_name),
+            form=form,
+            data_rendered=data_rendered,
+            may=item_may,
+        )
+        return ret
 
 
 def _delete_items(itemnames: list[str], comment: str, do_subitems: bool, do_destroy: bool) -> ItemDeletionResult:
@@ -1201,36 +1197,35 @@ def _delete_items(itemnames: list[str], comment: str, do_subitems: bool, do_dest
     for itemname_url in itemnames:
         itemname = urllib.parse.unquote(itemname_url)  # itemname is url quoted str
         try:
-            item = Item.create(itemname)
-            if isinstance(item, NonExistent):
-                # we should not try to destroy a nonexistent item,
-                # user probably checked a subitem and checked do subitems
-                message = _("Item '{bad_name}' does not exist or you do not have permission to access it.").format(
-                    bad_name=item.name
-                )
-                result.messages.append(message)
-                continue
-
-            if do_destroy:
-                subitem_names: list[str] = []
-                if do_subitems:
-                    subitems = item.get_subitem_revs()
-                    # if subitem has alias of unselected sibling or ancester, it will be included
-                    subitem_names += chain.from_iterable([x.meta.revision.names for x in subitems])
-                result += item.destroy(comment=comment, destroy_item=True, subitem_names=subitem_names)
-                log_destroy_action(item, subitem_names, comment)
-                result.itemnames += subitem_names
-            else:
-                try:
-                    result += item.delete(comment, do_subitems=do_subitems)
-                except AccessDenied:
-                    # some deletes may have succeeded, one failed, there may be unprocessed items
-                    msg = _("Access denied for a subitem of {bad_name}, check History for status.").format(
-                        bad_name=itemname
+            with Item.create(itemname) as item:
+                if isinstance(item, NonExistent):
+                    # we should not try to destroy a nonexistent item,
+                    # user probably checked a subitem and checked do subitems
+                    message = _("Item '{bad_name}' does not exist or you do not have permission to access it.").format(
+                        bad_name=item.name
                     )
-                    result.messages.append(msg)
-            result.itemnames += itemnames
-            close_file(item.rev.data)
+                    result.messages.append(message)
+                    continue
+
+                if do_destroy:
+                    subitem_names: list[str] = []
+                    if do_subitems:
+                        subitems = item.get_subitem_revs()
+                        # if subitem has alias of unselected sibling or ancester, it will be included
+                        subitem_names += chain.from_iterable([x.meta.revision.names for x in subitems])
+                    result += item.destroy(comment=comment, destroy_item=True, subitem_names=subitem_names)
+                    log_destroy_action(item, subitem_names, comment)
+                    result.itemnames += subitem_names
+                else:
+                    try:
+                        result += item.delete(comment, do_subitems=do_subitems)
+                    except AccessDenied:
+                        # some deletes may have succeeded, one failed, there may be unprocessed items
+                        msg = _("Access denied for a subitem of {bad_name}, check History for status.").format(
+                            bad_name=itemname
+                        )
+                        result.messages.append(msg)
+                result.itemnames += itemnames
         except AccessDenied:
             result.messages.append(_("Access denied processing '{bad_name}'.").format(bad_name=itemname))
 
@@ -1495,60 +1490,58 @@ def destroy_item(item_name, rev):
     if isinstance(item, NonExistent):
         abort(404, fqname.fullname)
 
-    item_may = get_item_permissions(fqname, item)
-    item_is_deleted = flash_if_item_deleted(item_name, rev, item)
+    with item:
+        item_may = get_item_permissions(fqname, item)
+        item_is_deleted = flash_if_item_deleted(item_name, rev, item)
 
-    subitem_names = []
-    alias_names = []
-    if rev is None and item_is_deleted:
-        item_name = item.meta[NAME_OLD][0]
-        subitems = item.get_subitem_revs()
-        subitem_names = [y for x in subitems for y in x.meta[NAME_OLD] if y.startswith(item_name + "/")]
-        if not [item_name] == item.meta[NAME_OLD]:
-            alias_names = [x for x in item.meta[NAME_OLD] if not x == item_name]
-    elif rev is None:
-        subitems = item.get_subitem_revs()
-        subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_name + "/")]
-        if not [item.name] == item.names:
-            alias_names = [x for x in item.names if not x == item.name]
+        subitem_names = []
+        alias_names = []
+        if rev is None and item_is_deleted:
+            item_name = item.meta[NAME_OLD][0]
+            subitems = item.get_subitem_revs()
+            subitem_names = [y for x in subitems for y in x.meta[NAME_OLD] if y.startswith(item_name + "/")]
+            if not [item_name] == item.meta[NAME_OLD]:
+                alias_names = [x for x in item.meta[NAME_OLD] if not x == item_name]
+        elif rev is None:
+            subitems = item.get_subitem_revs()
+            subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_name + "/")]
+            if not [item.name] == item.names:
+                alias_names = [x for x in item.names if not x == item.name]
 
-    if request.method in ["GET", "HEAD"]:
-        form = DestroyItemForm.from_defaults()
-    elif request.method == "POST":
-        form = DestroyItemForm.from_flat(request.form)
-        if form.validate():
-            comment = form["comment"].value
-            do_subitems = form["destroy_subitems"].value
-            if not do_subitems:
-                subitem_names = []
-            try:
-                result = item.destroy(comment=comment, destroy_item=destroy_item, subitem_names=subitem_names)
-                for message in result.messages:
-                    flash(message, "info")
-            except AccessDenied:
-                abort(403)
-            log_destroy_action(item, subitem_names, comment, revision=rev)
-            # show user item is deleted by showing "item does not exist, create it?" page
-            return redirect(url_for_item(item_name))
+        if request.method in ["GET", "HEAD"]:
+            form = DestroyItemForm.from_defaults()
+        elif request.method == "POST":
+            form = DestroyItemForm.from_flat(request.form)
+            if form.validate():
+                comment = form["comment"].value
+                do_subitems = form["destroy_subitems"].value
+                if not do_subitems:
+                    subitem_names = []
+                try:
+                    result = item.destroy(comment=comment, destroy_item=destroy_item, subitem_names=subitem_names)
+                    for message in result.messages:
+                        flash(message, "info")
+                except AccessDenied:
+                    abort(403)
+                log_destroy_action(item, subitem_names, comment, revision=rev)
+                # show user item is deleted by showing "item does not exist, create it?" page
+                return redirect(url_for_item(item_name))
 
-    response = render_template(
-        "destroy.html",
-        item=item,
-        item_name=item_name if item.meta[NAME] else item.meta[NAME_OLD][0],
-        subitem_names=subitem_names,
-        alias_names=alias_names,
-        fqname=fqname,
-        rev_id=rev,
-        form=form,
-        data_rendered=safe_markup(item.content.render_data()),
-        item_is_deleted=item_is_deleted,
-        may=item_may,
-    )
+        response = render_template(
+            "destroy.html",
+            item=item,
+            item_name=item_name if item.meta[NAME] else item.meta[NAME_OLD][0],
+            subitem_names=subitem_names,
+            alias_names=alias_names,
+            fqname=fqname,
+            rev_id=rev,
+            form=form,
+            data_rendered=safe_markup(item.content.render_data()),
+            item_is_deleted=item_is_deleted,
+            may=item_may,
+        )
 
-    close_file(item.meta.revision.data)
-    close_file(item.rev.data)
-
-    return response
+        return response
 
 
 def _upload_file(item_name: str) -> tuple[Item | None, dict[str, str]]:
@@ -1724,89 +1717,89 @@ def index(item_name: str):
     except FieldNotUniqueError:
         abort(404, item_name)
 
-    item_may = get_item_permissions(item_name, item)
+    with item:
+        item_may = get_item_permissions(item_name, item)
 
-    # request.args is a MultiDict instance, which degenerates into a normal single-valued dict on most
-    # occasions (making the first value the *only* value for a specific key) unless explicitly told to
-    # expose multiple values, e.g. calling items with multi=True.
-    # See the Werkzeug documentation for more.
+        # request.args is a MultiDict instance, which degenerates into a normal single-valued dict on most
+        # occasions (making the first value the *only* value for a specific key) unless explicitly told to
+        # expose multiple values, e.g. calling items with multi=True.
+        # See the Werkzeug documentation for more.
 
-    selected_groups = form["contenttype"].value
-    startswith = request.values.get("startswith")
-    dirs, files = item.get_index(startswith, selected_groups, short=True)
-    dirs_fullname = [x.fullname for x in dirs]
-    initials = request.values.get("initials")
-    if initials:
-        initials = initials.split(",")
-    else:
-        initials = name_initial(files, uppercase=True)
-    fqname = item.fqname
-    if fqname.value == NAMESPACE_ALL:
-        fqname = CompositeName(NAMESPACE_ALL, NAME_EXACT, "")
-    item_names = item_name.split("/")
-    ns_len = len(item.meta[NAMESPACE]) + 1 if item.meta[NAMESPACE] else 0
-
-    # detect orphan subitems and make a list of their missing parents
-    used_dirs = set()
-    for file_ in files:
-        if file_.fullname in dirs_fullname:
-            used_dirs.add(file_.fullname)
-    all_dirs = {x.fullname for x in dirs}
-    missing_dirs = all_dirs - used_dirs
-
-    if selected_groups:
-        # there will likely be false missing_dirs caused by filter
-        missing = set()
-        for m_dir in missing_dirs:
-            query = Term(NAME_EXACT, m_dir)
-            metas = tuple(flaskg.unprotected_storage.search_meta(query, idx_name=LATEST_REVS, limit=1))
-            if not metas:
-                missing.add(m_dir)
-        missing_dirs = missing
-
-    if item_name:
-        what = ""
-        if item.fqname.value == NAMESPACE_ALL:
-            title = _("Global Index of All Namespaces")
-        elif item.meta[NAMESPACE]:
-            what = _("Namespace '{name}' ").format(name=item.meta[NAMESPACE])
-            subitem = item_name[ns_len:]
-            if subitem:
-                what = what + _("subitems '{item_name}'").format(item_name=subitem)
-            title = _("Index of {what}").format(what=what)
+        selected_groups = form["contenttype"].value
+        startswith = request.values.get("startswith")
+        dirs, files = item.get_index(startswith, selected_groups, short=True)
+        dirs_fullname = [x.fullname for x in dirs]
+        initials = request.values.get("initials")
+        if initials:
+            initials = initials.split(",")
         else:
-            title = _("Index of subitems '{item_name}'").format(item_name=item_name)
-    else:
-        title = _("Global Index")
-    close_file(item.rev.data)
+            initials = name_initial(files, uppercase=True)
+        fqname = item.fqname
+        if fqname.value == NAMESPACE_ALL:
+            fqname = CompositeName(NAMESPACE_ALL, NAME_EXACT, "")
+        item_names = item_name.split("/")
+        ns_len = len(item.meta[NAMESPACE]) + 1 if item.meta[NAMESPACE] else 0
 
-    return render_template(
-        "index.html",
-        title_name="Global Index",
-        item_names=item_names,
-        item_name=item_name,
-        fqname=fqname,
-        selected_names=selected_names,
-        alias_names=alias_names,
-        rejected_names=rejected_names,
-        subitem_names=subitem_names,
-        files=files,
-        dirs=dirs,
-        dirs_fullname=dirs_fullname,
-        missing_dirs=missing_dirs,
-        initials=initials,
-        startswith=startswith,
-        form=form,
-        action=action,
-        item=item,
-        title=title,
-        NAMESPACE_USERPROFILES=NAMESPACE_USERPROFILES,
-        editors=editor_info_for_reports(),
-        selected_groups=selected_groups,
-        str=str,
-        app=current_app,
-        may=item_may,
-    )
+        # detect orphan subitems and make a list of their missing parents
+        used_dirs = set()
+        for file_ in files:
+            if file_.fullname in dirs_fullname:
+                used_dirs.add(file_.fullname)
+        all_dirs = {x.fullname for x in dirs}
+        missing_dirs = all_dirs - used_dirs
+
+        if selected_groups:
+            # there will likely be false missing_dirs caused by filter
+            missing = set()
+            for m_dir in missing_dirs:
+                query = Term(NAME_EXACT, m_dir)
+                metas = tuple(flaskg.unprotected_storage.search_meta(query, idx_name=LATEST_REVS, limit=1))
+                if not metas:
+                    missing.add(m_dir)
+            missing_dirs = missing
+
+        if item_name:
+            what = ""
+            if item.fqname.value == NAMESPACE_ALL:
+                title = _("Global Index of All Namespaces")
+            elif item.meta[NAMESPACE]:
+                what = _("Namespace '{name}' ").format(name=item.meta[NAMESPACE])
+                subitem = item_name[ns_len:]
+                if subitem:
+                    what = what + _("subitems '{item_name}'").format(item_name=subitem)
+                title = _("Index of {what}").format(what=what)
+            else:
+                title = _("Index of subitems '{item_name}'").format(item_name=item_name)
+        else:
+            title = _("Global Index")
+
+        return render_template(
+            "index.html",
+            title_name="Global Index",
+            item_names=item_names,
+            item_name=item_name,
+            fqname=fqname,
+            selected_names=selected_names,
+            alias_names=alias_names,
+            rejected_names=rejected_names,
+            subitem_names=subitem_names,
+            files=files,
+            dirs=dirs,
+            dirs_fullname=dirs_fullname,
+            missing_dirs=missing_dirs,
+            initials=initials,
+            startswith=startswith,
+            form=form,
+            action=action,
+            item=item,
+            title=title,
+            NAMESPACE_USERPROFILES=NAMESPACE_USERPROFILES,
+            editors=editor_info_for_reports(),
+            selected_groups=selected_groups,
+            str=str,
+            app=current_app,
+            may=item_may,
+        )
 
 
 @frontend.route("/+mychanges")
@@ -1982,82 +1975,81 @@ def history(item_name):
     if isinstance(item, NonExistent):
         abort(404, item_name)
 
-    item_is_deleted = flash_if_item_deleted(item_name, CURRENT, item)
-    item_may = get_item_permissions(item_name, item)
-    page_num = max(request.values.get("page_num", 1, type=int), 1)
-    bookmark_time = request.values.get("bookmark", 0, type=int)
-    if flaskg.user.valid:
-        results_per_page = flaskg.user.results_per_page
-    else:
-        results_per_page = current_app.cfg.results_per_page
-    # Query by itemid, not by the item's current name: a name-based query only
-    # matches revisions indexed under that name, but renaming an item does not
-    # retroactively update older revisions' indexed NAME. itemid is stable
-    # across renames, so this finds the full history either way.
-    terms = [Term(ITEMID, item.meta[ITEMID])]
-    if bookmark_time:
-        bookmark_start = _bookmark_start(bookmark_time)
-        if bookmark_start is None:
-            # out-of-range bookmark: drop it from the query and the display alike
-            bookmark_time = 0
+    with item:
+        item_is_deleted = flash_if_item_deleted(item_name, CURRENT, item)
+        item_may = get_item_permissions(item_name, item)
+        page_num = max(request.values.get("page_num", 1, type=int), 1)
+        bookmark_time = request.values.get("bookmark", 0, type=int)
+        if flaskg.user.valid:
+            results_per_page = flaskg.user.results_per_page
         else:
-            terms.append(DateRange(MTIME, start=bookmark_start, end=None))
-    query = And(terms)
+            results_per_page = current_app.cfg.results_per_page
+        # Query by itemid, not by the item's current name: a name-based query only
+        # matches revisions indexed under that name, but renaming an item does not
+        # retroactively update older revisions' indexed NAME. itemid is stable
+        # across renames, so this finds the full history either way.
+        terms = [Term(ITEMID, item.meta[ITEMID])]
+        if bookmark_time:
+            bookmark_start = _bookmark_start(bookmark_time)
+            if bookmark_start is None:
+                # out-of-range bookmark: drop it from the query and the display alike
+                bookmark_time = 0
+            else:
+                terms.append(DateRange(MTIME, start=bookmark_start, end=None))
+        query = And(terms)
 
-    if results_per_page:
-        len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
-        metas = flaskg.storage.search_meta_page(
-            query,
-            idx_name=ALL_REVS,
-            sortedby=[MTIME, REV_NUMBER],
-            reverse=True,
-            pagenum=page_num,
-            pagelen=results_per_page,
+        if results_per_page:
+            len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
+            metas = flaskg.storage.search_meta_page(
+                query,
+                idx_name=ALL_REVS,
+                sortedby=[MTIME, REV_NUMBER],
+                reverse=True,
+                pagenum=page_num,
+                pagelen=results_per_page,
+            )
+            pages = (len_revs + results_per_page - 1) // results_per_page
+            if page_num > pages:
+                page_num = pages
+        else:
+            pages = 1
+            metas = flaskg.storage.search_meta(
+                query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True, limit=None
+            )
+
+        # get rid of the content value to save potentially big amounts of memory:
+        history = []
+        for meta in metas:
+            entry = dict(meta)
+            entry[FQNAMES] = gen_fqnames(meta)
+            history.append(entry)
+        trash = item.meta[TRASH] if TRASH in item.meta else False
+
+        # avoid repeated IO to get user profile when same user edits this item multiple times
+        editor_infos = {}  # userid: user_info
+        for hist_meta in history:
+            uid = hist_meta.get(USERID) or hist_meta.get(ADDRESS)
+            if uid not in editor_infos:
+                editor_infos[uid] = get_editor_info(hist_meta)
+        flaskg.clock.start("renderrevs")
+        ret = render_template(
+            "history.html",
+            fqname=fqname,
+            item=item,
+            item_name=item_name,
+            history=history,
+            page_num=page_num,
+            pages=pages,
+            editor_infos=editor_infos,
+            bookmark_time=bookmark_time,
+            NAME_EXACT=NAME_EXACT,
+            len=len,
+            trash=trash,
+            item_is_deleted=item_is_deleted,
+            may=item_may,
         )
-        pages = (len_revs + results_per_page - 1) // results_per_page
-        if page_num > pages:
-            page_num = pages
-    else:
-        pages = 1
-        metas = flaskg.storage.search_meta(
-            query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True, limit=None
-        )
-
-    # get rid of the content value to save potentially big amounts of memory:
-    history = []
-    for meta in metas:
-        entry = dict(meta)
-        entry[FQNAMES] = gen_fqnames(meta)
-        history.append(entry)
-    close_file(item.rev.data)
-    trash = item.meta[TRASH] if TRASH in item.meta else False
-
-    # avoid repeated IO to get user profile when same user edits this item multiple times
-    editor_infos = {}  # userid: user_info
-    for hist_meta in history:
-        uid = hist_meta.get(USERID) or hist_meta.get(ADDRESS)
-        if uid not in editor_infos:
-            editor_infos[uid] = get_editor_info(hist_meta)
-    flaskg.clock.start("renderrevs")
-    ret = render_template(
-        "history.html",
-        fqname=fqname,
-        item=item,
-        item_name=item_name,
-        history=history,
-        page_num=page_num,
-        pages=pages,
-        editor_infos=editor_infos,
-        bookmark_time=bookmark_time,
-        NAME_EXACT=NAME_EXACT,
-        len=len,
-        trash=trash,
-        item_is_deleted=item_is_deleted,
-        may=item_may,
-    )
-    flaskg.clock.stop("renderrevs")
-    close_file(item.rev.data)
-    return ret
+        flaskg.clock.stop("renderrevs")
+        return ret
 
 
 def editor_info_for_reports():
@@ -3053,14 +3045,16 @@ def diff(item_name):
     if isinstance(item, NonExistent):
         abort(404, item_name)
 
-    bookmark_time = request.values.get("bookmark", 0, type=int)
-    # Query by itemid, not by the item's current name: a name-based query only
-    # matches revisions indexed under that name, but renaming an item does not
-    # retroactively update older revisions' indexed NAME. itemid is stable
-    # across renames, so this finds the full history either way.
-    query = Term(ITEMID, item.meta[ITEMID])
-    metas = flaskg.storage.search_meta(query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True, limit=None)
-    close_file(item.rev.data)
+    with item:
+        bookmark_time = request.values.get("bookmark", 0, type=int)
+        # Query by itemid, not by the item's current name: a name-based query only
+        # matches revisions indexed under that name, but renaming an item does not
+        # retroactively update older revisions' indexed NAME. itemid is stable
+        # across renames, so this finds the full history either way.
+        query = Term(ITEMID, item.meta[ITEMID])
+        metas = flaskg.storage.search_meta(
+            query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True, limit=None
+        )
     item = flaskg.storage.get_item(**fqname.query)
     metas = [(int(meta[MTIME].replace(tzinfo=timezone.utc).timestamp()), meta[REVID], meta[ITEMID]) for meta in metas]
     if not metas:

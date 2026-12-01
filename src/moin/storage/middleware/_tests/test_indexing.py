@@ -572,6 +572,22 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
         with pytest.raises(ValueError):
             rev.data.read()
 
+    def test_meta_does_not_open_data(self):
+        item_name = "foo"
+        data = b"some test content"
+        item = self.get_item(item_name)
+        revid = self.store_revision(item, data).revid
+        rev = self.get_item(item_name).get_revision(revid)
+        # a key not in the index makes Meta load the metadata from the backend:
+        assert "no_such_key" not in rev.meta
+        assert rev._data is None  # loading the metadata did not open the data
+        rev = self.get_item(item_name).get_revision(revid)
+        # iterating the metadata also loads it from the backend:
+        assert dict(rev.meta)[ADDRESS] == "127.0.0.1"
+        assert rev._data is None
+        with rev:
+            assert rev.data.read() == data
+
     def test_indexed_content(self):
         # TODO: this is a very simple check that assumes that data is put 1:1
         # into index' CONTENT field.
@@ -658,6 +674,39 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
             assert self.imw._document(short=short, **{NAME_EXACT: "other", NAMESPACE: ""}) is None
         item = self.imw.get_item(**split_fqname(f"{NAMESPACE_USERS}/same").query)
         assert self.imw._document(**{ITEMID: item.itemid})[NAMESPACE] == NAMESPACE_USERS
+
+    def test_invalidated_searchers_are_closed(self):
+        # writes with reads in between must not accumulate open searchers in the context
+        item = self.get_item("foo")
+        for i in range(10):
+            self.store_revision(item, b"data %d" % i)
+            assert self.imw.has_item("foo")
+        assert flaskg._whoosh_retired_searchers == {}
+        assert len(flaskg._whoosh_searchers) <= len(self.imw.ix)  # at most one per index
+
+    def test_searcher_in_use_is_closed_after_use(self, monkeypatch):
+        closed = []
+        close_searcher = IndexingMiddleware._close_searcher
+
+        def recording_close_searcher(searcher):
+            closed.append(searcher)
+            close_searcher(searcher)
+
+        monkeypatch.setattr(IndexingMiddleware, "_close_searcher", staticmethod(recording_close_searcher))
+        for name in ("a", "b", "c"):
+            self.store_revision(self.get_item(name), name.encode())
+        docs = self.imw._documents()
+        first = next(docs)
+        searcher = flaskg._whoosh_searchers[LATEST_REVS]
+        # a write while the generator still uses the searcher: it must stay open
+        self.store_revision(self.get_item("d"), b"d")
+        assert searcher not in closed
+        assert list(flaskg._whoosh_retired_searchers.values()) == [searcher]
+        rest = list(docs)  # would raise ReaderClosed if the searcher was closed
+        assert {first[NAME][0]} | {doc[NAME][0] for doc in rest} == {"a", "b", "c"}
+        # the last user is done: the retired searcher got closed
+        assert flaskg._whoosh_retired_searchers == {}
+        assert closed.count(searcher) == 1
 
     def test_parentnames(self):
         item = self.get_item("child")

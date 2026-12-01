@@ -248,6 +248,17 @@ class TestItem:
             ((query, _),) = searches
             assert not any(isinstance(q, Prefix) for q in query.leaves()), query
 
+    def test_context_manager_closes_data(self):
+        update_item("Page", {CONTENTTYPE: "text/plain;charset=utf-8"}, "some content")
+        with Item.create("Page") as item:
+            data = item.rev.data
+            assert data.read() == b"some content"
+        assert data.closed
+
+    def test_context_manager_nonexistent(self):
+        with Item.create("DoesNotExist") as item:
+            assert isinstance(item, NonExistent)
+
     def test_meta_filter(self):
         name = "Test_item"
         contenttype = "text/plain;charset=utf-8"
