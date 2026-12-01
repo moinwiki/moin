@@ -1265,6 +1265,29 @@ def test_search_boolajax_without_q_does_not_crash(client):
     assert rv.status_code == 200
 
 
+def test_search_hit_without_comment_does_not_crash(client):
+    """
+    Regression test: a revision may have no comment field at all (Item._save
+    only sets it when a comment is given). The search results template called
+    result.highlights("comment") unconditionally, and whoosh raises
+    KeyError: "Field 'comment' is not stored." for such hits.
+    """
+    from moin.app import before_wiki, teardown_wiki
+    from moin.items import Item
+
+    meta = {"contenttype": "text/x.moin.wiki;charset=utf-8", "itemtype": "default"}
+    with current_app.test_request_context("/"):
+        before_wiki()
+        try:
+            Item.create("NoCommentItem")._save(meta, "uniqueword text", comment=None)
+        finally:
+            teardown_wiki("")
+
+    rv = client.get(url_for("frontend.search"), query_string={"q": "uniqueword"})
+    assert rv.status_code == 200
+    assert b"NoCommentItem" in rv.data
+
+
 def test_item_view_with_invalid_highlight_regex_does_not_crash(client):
     """An item view with invalid ?regex= must render content, not the error box."""
     create_user("testuser_hl", "Testpass123")
