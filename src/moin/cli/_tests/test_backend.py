@@ -93,6 +93,13 @@ def test_refuses_unknown_backend(tmp_path):
     assert not (tmp_path / "new").exists()
 
 
+def test_refuses_empty_selection(tmp_path):
+    mapping = {"new": fs_backend(tmp_path, "new")}
+    with pytest.raises(BackendCreateError):
+        create_backend_dirs(mapping, [])
+    assert not (tmp_path / "new").exists()
+
+
 def test_all_backends_with_mixed_mapping(tmp_path):
     mem = memory_backend()
     mem.create()
@@ -125,13 +132,14 @@ def test_backend_create_cli(artifacts_dir2, index_create2):
     assert b"FileNotFoundError" in p.stderr
     index_files = sorted(os.listdir("wiki/index"))
 
-    p = run(["moin", "backend-create", "-b", "help-en"])
+    # without options, all backends are selected
+    p = run(["moin", "backend-create"])
     assert_p_succcess(p)
     assert Path("wiki/data/help-en/meta").is_dir()
     assert Path("wiki/data/help-en/data").is_dir()
 
-    # repeated invocation, also for all backends, is harmless
-    for args in (["-b", "help-en"], ["-a"]):
+    # repeated invocation is harmless
+    for args in ([], ["-b", "help-en"], ["-a"]):
         p = run(["moin", "backend-create", *args])
         assert_p_succcess(p)
 
@@ -145,6 +153,6 @@ def test_backend_create_cli(artifacts_dir2, index_create2):
 
 def test_backend_create_cli_errors(artifacts_dir2, index_create2):
     assert_p_succcess(index_create2)
-    for args in ([], ["-b", "nonexistent"]):
+    for args in (["-b", "nonexistent"], ["-b", ",,"], ["-b", " , "], ["-b", ""], ["-a", "-b", "help-en"]):
         p = run(["moin", "backend-create", *args])
         assert p.returncode == 1

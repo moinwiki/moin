@@ -1451,13 +1451,13 @@ namespaces dict must be included as keys in the backends dict.
 
 The storage of a new backend is only created automatically when a new wiki is set up
 (``moin create-instance`` and ``moin index-create``). If you add a backend to an existing wiki,
-create its storage directories before using the new namespace, e.g. for the backend `bar`::
+create its storage directories before using the new namespace::
 
-    moin backend-create -b bar
+    moin backend-create
 
 This only creates missing directories of filesystem backends and leaves existing data and the
-indexes untouched, so it is safe to run repeatedly. Use ``moin backend-create -a`` to check all
-configured backends.
+indexes untouched, so it is safe to run repeatedly. By default, all configured backends are
+checked; use e.g. ``moin backend-create -b bar`` to select only the backend `bar`.
 
 There cannot be an item with the same name as a namespace. Using the example above, if import19 is used
 to convert a moin 1.9 wiki to moin 2.0, then an item `foo` would be renamed to `foo/fooHome`.

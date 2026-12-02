@@ -65,6 +65,8 @@ def create_backend_dirs(
     :raises BackendCreateError: If the selection is invalid. Nothing is created in that case.
     """
     explicit = backend_names is not None
+    if explicit and not backend_names:
+        raise BackendCreateError("No backend names given.")
     if backend_names is None:
         backend_names = list(backend_mapping)
 
@@ -114,15 +116,20 @@ def cli():
 
 @cli.command("backend-create", help="Create missing filesystem backend storage")
 @click.option("--backends", "-b", type=str, required=False, help="Backend names to create (comma separated).")
-@click.option("--all-backends", "-a", is_flag=True, help="Create all configured filesystem backends.")
+@click.option(
+    "--all-backends", "-a", is_flag=True, help="Create all configured filesystem backends (default without -b)."
+)
 def cli_BackendCreate(backends=None, all_backends=False):
-    if all_backends:
+    if backends is None:
         backend_names = None
-    elif backends:
-        backend_names = [name.strip() for name in backends.split(",") if name.strip()]
-    else:
-        logging.error("Error: no backends specified, use --backends or --all-backends.")
+    elif all_backends:
+        logging.error("Error: use either --backends or --all-backends.")
         raise SystemExit(1)
+    else:
+        backend_names = [name.strip() for name in backends.split(",") if name.strip()]
+        if not backend_names:
+            logging.error(f"Error: no backend names given in --backends {backends!r}.")
+            raise SystemExit(1)
 
     try:
         result = create_backend_dirs(current_app.cfg.backend_mapping, backend_names)
