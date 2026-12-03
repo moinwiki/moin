@@ -211,7 +211,7 @@ class Config(DefaultConfig):
         NAMESPACE_HELP_EN: "help-en",  # replace this with help-de, help-ru, help-pt_BR etc.
         # define custom namespaces using the default backend
         # 'foo': 'default',
-        # custom namespace with a separate backend (a wiki/data/bar directory will be created)
+        # custom namespace with a separate backend (stored in wiki/data/bar, see 'moin backend-create')
         # 'bar': 'bar',
     }
     backends: dict[str, str | None] = {
