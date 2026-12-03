@@ -14,6 +14,8 @@ Note: for method / attribute docs, please see the same methods / attributes in
 
 from __future__ import annotations
 
+from calendar import timegm
+from datetime import datetime
 from typing import Any, Generator, TYPE_CHECKING
 
 import time
@@ -21,7 +23,7 @@ import time
 from whoosh.util.cache import lfu_cache
 
 from moin import log
-from moin.constants.keys import ACL, ALL_REVS, LATEST_REVS, ITEMID, FQNAMES, NAME, NAMESPACE
+from moin.constants.keys import ACL, ALL_REVS, LATEST_REVS, ITEMID, FQNAMES, MTIME, NAME, NAMESPACE, PTIME
 from moin.constants.namespaces import NAMESPACE_ALL
 from moin.constants.rights import CREATE, READ, PUBREAD, WRITE, ADMIN, DESTROY, ACL_RIGHTS_CONTENTS
 from moin.security import AccessControlList
@@ -44,7 +46,7 @@ LOOKUP_CACHE = 200  # ACL lookup for some itemname:  itemid,fqname > acl
 ACL_CACHE = 600  # avoid ACL recalculation: user, namespace, ACL, parents, right > True/false
 
 
-def pchecker(right: str, allowed: bool, item: Item) -> bool:
+def pchecker(right: str, allowed: bool, item) -> bool:
     """Check blog entry publication date."""
     if allowed and right == PUBREAD:
         # PUBREAD permission is only granted after publication time (ptime)
@@ -52,7 +54,14 @@ def pchecker(right: str, allowed: bool, item: Item) -> bool:
         # if MTIME is not defined, we use now.
         # TODO: implement new feature like PSTARTTIME <= now <= PENDTIME ?
         now = time.time()
-        ptime = item.ptime or item.mtime or now
+        if isinstance(item, dict):
+            # may_read_rev passes a meta dict, not an Item. Use the same
+            # fallback order on its stored times.
+            ptime = item.get(PTIME) or item.get(MTIME) or now
+            if isinstance(ptime, datetime):
+                ptime = timegm(ptime.timetuple())
+        else:
+            ptime = item.ptime or item.mtime or now
         allowed = now >= ptime
     return allowed
 
@@ -109,7 +118,7 @@ class ProtectingMiddleware:
                 return {"default": "All:", "hierarchic": False, "after": "", "before": ""}
             raise ValueError(f"No acl_mapping entry found for item {fqname!r}")
 
-    def _get_acls(self, itemid: str | None = None, fqname: CompositeName | None = None):
+    def _get_acls(self, itemid: str | None = None, fqname: CompositeName | None = None, idx_name: str | None = None):
         """
         return a list of (alternatively valid) effective acls for the item
         identified via itemid or fqname.
@@ -128,7 +137,6 @@ class ProtectingMiddleware:
         else:
             raise ValueError("need itemid or fqname")
 
-        meta_available = False
         if self.meta:
             """use meta data if available to avoid index query"""
             meta_keys = [*self.meta.keys()]
@@ -140,19 +148,21 @@ class ProtectingMiddleware:
                 and itemid == self.meta[ITEMID]
                 and fqname == self.meta[FQNAMES][0]
             ):
-                meta_available = True
                 if ACL in meta_keys:
                     acl = self.meta[ACL]
                     return [acl]
+                if idx_name == LATEST_REVS and not self._get_configured_acls(fqname)["hierarchic"]:
+                    # LATEST_REVS indexes the item ACL, so a hit without one
+                    # has none. No storage lookup is needed.
+                    return [None]
 
-        item: ProtectedItem | None = None
-        if not meta_available or self._get_configured_acls(fqname)["hierarchic"]:
-            """self.meta is not valid or namespace uses hierarchic acls and we need item parentids"""
-            item = self.get_item(short=True, **q)
-            acl = item.acl
-            fqname = item.fqname
-            if acl is not None:
-                return [acl]
+        # self.meta gave no ACL (ALL_REVS does not index ACLs), so read it
+        # from storage.
+        item: ProtectedItem | None = self.get_item(short=True, **q)
+        acl = item.acl
+        fqname = item.fqname
+        if acl is not None:
+            return [acl]
 
         if self._get_configured_acls(fqname)["hierarchic"]:
             # check parent(s), recursively
@@ -195,25 +205,44 @@ class ProtectingMiddleware:
         of the items in namespace subject to query restrictions. This is useful for reports
         such as Global Index, Global Tags, Wanted Items, Orphaned Items, etc.
         """
+        # All revisions of an item use the current ACL, so check each item once.
+        verdicts: dict = {}
         for meta in self.indexer.search_meta(q, idx_name, regex=regex, **kw):
             meta[FQNAMES] = gen_fqnames(meta)
-            result = self.may_read_rev(meta)
+            result = self.may_read_rev(meta, verdicts, idx_name)
             if result:
                 yield meta
 
-    def may_read_rev(self, meta: MetaData) -> bool:
+    def may_read_rev(self, meta: MetaData, verdicts: dict | None = None, idx_name: str | None = None) -> bool:
         """
         Return true if user may read item revision represented by whoosh index hit.
         Called by ajaxsearch template, others.
         """
+        itemid = meta.get(ITEMID)
+        if verdicts is not None and itemid in verdicts:
+            return verdicts[itemid]
         self.meta = meta
         self.fqnames = gen_fqnames(meta)
-        may_read = self.allows(
-            tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
+        # Not allows(): its cache key leaves out the item, and ALL_REVS hits
+        # have no ACL, so one item's result would apply to every item.
+        may_read = self._allows(
+            tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ, idx_name
         )
+        if not may_read:
+            # search() and documents() also admit PUBREAD, so do the same here.
+            may_read = self._allows(
+                tuple(self.user.name),
+                meta.get(ACL, None),
+                tuple(parent_names(meta[NAME])),
+                meta[NAMESPACE],
+                PUBREAD,
+                idx_name,
+            )
+        if verdicts is not None and itemid is not None:
+            verdicts[itemid] = may_read
         return may_read
 
-    def full_acls(self):
+    def full_acls(self, idx_name: str | None = None):
         """
         iterator over all alternatively possible full acls for this item,
         including before/default/after acl.
@@ -223,12 +252,12 @@ class ProtectingMiddleware:
         acl_cfg = self._get_configured_acls(fqname)
         before_acl = acl_cfg["before"]
         after_acl = acl_cfg["after"]
-        for item_acl in self.get_acls(itemid, fqname):
+        for item_acl in self.get_acls(itemid, fqname, idx_name):
             if item_acl is None:
                 item_acl = acl_cfg["default"]
             yield " ".join([before_acl, item_acl, after_acl])
 
-    def _allows(self, user_names, acls, parentnames, namespace, right) -> bool:
+    def _allows(self, user_names, acls, parentnames, namespace, right, idx_name: str | None = None) -> bool:
         """
         Check if usernames may have <right> access on this item.
 
@@ -240,11 +269,23 @@ class ProtectingMiddleware:
         """
         acl_cfg = self._get_configured_acls(self.fqnames[0])
         for user_name in user_names:
-            for full_acl in self.full_acls():
+            for full_acl in self.full_acls(idx_name):
                 allowed = self.eval_acl(full_acl, acl_cfg["default"], user_name, right)
                 if allowed and pchecker(right, allowed, self.meta):
                     return True
         return False
+
+    def _filtered_search_meta(self, q, idx_name, **kw):
+        """
+        Return every match for q on idx_name that the user may read.
+
+        search_meta_page and search_results_size both use this list, so the
+        pages and the count always agree.
+        """
+        # Lift the whoosh default limit of 10 so the list holds every hit.
+        # A limit passed by the caller still applies.
+        kw.setdefault("limit", None)
+        return list(self.search_meta(q, idx_name=idx_name, **kw))
 
     def search_meta_page(self, q, idx_name=LATEST_REVS, pagenum=None, pagelen=None, **kw):
         """
@@ -254,23 +295,18 @@ class ProtectingMiddleware:
         the items in the namespace subject to query restrictions. This is useful for reports
         such as My Changes, Item History, etc.
 
-        Save processing time by avoiding a full ACL check when the answer will be the same as the last.
-
-        Note that ALCs are checked after whoosh returns a pagefull of items. It is possible that
-        the results shown to the user will have fewer revisions than expected.
+        ACLs are checked on the full match list before paging, so every page
+        but the last is full. search_results_size counts the same list.
         """
-
-        for meta in self.indexer.search_meta_page(q, idx_name=idx_name, pagenum=pagenum, pagelen=pagelen, **kw):
-            self.meta = meta
-            self.fqnames = gen_fqnames(meta)
-            result = self.allows(
-                tuple(self.user.name), meta.get(ACL, None), tuple(parent_names(meta[NAME])), meta[NAMESPACE], READ
-            )
-            if result:
-                yield meta
+        pagenum = pagenum or 1
+        pagelen = pagelen or 10
+        start = (pagenum - 1) * pagelen
+        yield from self._filtered_search_meta(q, idx_name, **kw)[start : start + pagelen]
 
     def search_results_size(self, q, idx_name=ALL_REVS, **kw):
-        return self.indexer.search_results_size(q, idx_name, **kw)
+        # Count only readable revisions. An unfiltered count tells the user
+        # how many revisions are hidden from them.
+        return len(self._filtered_search_meta(q, idx_name, **kw))
 
     def documents(self, idx_name=LATEST_REVS, **kw):
         for rev in self.indexer.documents(idx_name, **kw):
