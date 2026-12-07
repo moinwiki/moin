@@ -10,7 +10,7 @@ See utils.html for more macros.
 
 {% macro render_errors(field) %}
     {%- if field.errors %}
-        <div>
+        <div class="validation-errors">
             {%- for error in field.errors %}
                 <span class="moin-error">{{ error }}</span>
             {% endfor %}
