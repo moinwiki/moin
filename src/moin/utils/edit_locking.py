@@ -76,7 +76,12 @@ class Edit_Utils:
         # new items will not have rev_number, revid, nor itemid
         self.rev_number = item.meta.get(REV_NUMBER, 0)
         self.rev_id = item.meta.get(REVID, "new-item")
-        self.item_id = item.meta.get(ITEMID, item.meta.get(NAME)[0])
+        names = item.meta.get(NAME) or []
+        # an item addressed by something other than a name, such as a
+        # nonexistent itemid, has no names; a trashed item addressed by
+        # itemid has an empty name list -- fall back to the fqname value
+        # so edit locks and drafts still get a stable per-item key
+        self.item_id = item.meta.get(ITEMID) or (names[0] if names else item.fqname.value)
 
         self.coding = "utf-8" if isinstance(self.item.content, Text) else None
         contenttype = self.item.meta.get(CONTENTTYPE, None)
