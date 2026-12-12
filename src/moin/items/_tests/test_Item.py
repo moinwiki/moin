@@ -141,6 +141,38 @@ class TestItem:
         }
         assert data == ""
 
+    def testEditUtilsMissingItemid(self):
+        # an item addressed by an itemid that matches nothing has no names;
+        # Edit_Utils must not crash on meta NAME[0] but fall back to the
+        # fqname value for a stable per-item key
+        from moin.utils.edit_locking import Edit_Utils
+
+        become_trusted()
+        item = Item.create("@itemid/" + "0" * 32)
+        assert isinstance(item, NonExistent)
+        assert item.names == []
+        edit_utils = Edit_Utils(item)
+        assert edit_utils.item_id == "0" * 32
+        edit_utils.cursor_close()
+
+    def testEditUtilsTrashedItemid(self):
+        # a trashed item addressed by itemid has an empty name list;
+        # Edit_Utils must not crash indexing meta NAME[0] (IndexError)
+        # but use the stored itemid
+        from moin.utils.edit_locking import Edit_Utils
+
+        become_trusted()
+        name = "TrashEditLockItem"
+        update_item(name, {CONTENTTYPE: "text/plain;charset=utf-8"}, b"data")
+        item = Item.create(name)
+        itemid = item.meta[ITEMID]
+        item.delete("Moving item to trash.")
+        item = Item.create("@itemid/" + itemid)
+        assert item.meta.get(NAME) == []
+        edit_utils = Edit_Utils(item)
+        assert edit_utils.item_id == itemid
+        edit_utils.cursor_close()
+
     def testCRUD(self):
         name = "NewItem"
         contenttype = "text/plain;charset=utf-8"
