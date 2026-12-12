@@ -615,6 +615,7 @@ def search():
                     whoosh_query=q,
                     flaskg=flaskg,
                     subitem_target=item_name,
+                    idx_name=idx_name,
                 )
             else:
                 html = render_template(
@@ -627,6 +628,7 @@ def search():
                     flaskg=flaskg,
                     subitem_target=item_name,
                     medium_search_form=search_form,
+                    idx_name=idx_name,
                 )
             flaskg.clock.stop("search render")
     else:
@@ -1822,7 +1824,10 @@ def mychanges():
 
     query = Term(USERID, flaskg.user.itemid)
     if results_per_page:
-        len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
+        # Same sort as the page below so both share one filter pass.
+        len_revs = flaskg.storage.search_results_size(
+            query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True
+        )
         metas = flaskg.storage.search_meta_page(
             query,
             idx_name=ALL_REVS,
@@ -1999,7 +2004,10 @@ def history(item_name):
         query = And(terms)
 
         if results_per_page:
-            len_revs = flaskg.storage.search_results_size(query, idx_name=ALL_REVS)
+            # Same sort as the page below so both share one filter pass.
+            len_revs = flaskg.storage.search_results_size(
+                query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True
+            )
             metas = flaskg.storage.search_meta_page(
                 query,
                 idx_name=ALL_REVS,
@@ -2097,7 +2105,8 @@ def global_history(namespace):
     query = And(terms)
 
     if results_per_page:
-        len_revs = flaskg.storage.search_results_size(query, idx_name=idx_name)
+        # Same sort as the page below so both share one filter pass.
+        len_revs = flaskg.storage.search_results_size(query, idx_name=idx_name, sortedby=[MTIME], reverse=True)
         metas = flaskg.storage.search_meta_page(
             query, idx_name=idx_name, sortedby=[MTIME], reverse=True, pagenum=page_num, pagelen=results_per_page
         )
@@ -3353,7 +3362,8 @@ class NestedItemListBuilder:
         try:
             item = flaskg.storage.get_item(**fq_name.query)
             meta = item.item.meta
-            mayread = flaskg.storage.may_read_rev(meta)
+            # The meta is the current revision's, as indexed on LATEST_REVS.
+            mayread = flaskg.storage.may_read_rev(meta, None, LATEST_REVS)
         except (AccessDenied, KeyError):
             return []
         if item.itemid is None:
