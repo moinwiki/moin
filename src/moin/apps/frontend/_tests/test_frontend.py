@@ -901,6 +901,27 @@ def test_normal_item_404_is_still_themed(client):
     assert b"moin-header" in rv.data
 
 
+def test_static_prefix_fallthrough_to_show_item_does_not_crash(client):
+    """
+    Static-prefixed requests that no static route serves fall through to
+    show_item and must get a themed 404, not a 500.
+    """
+    # POST is not served by the serve blueprint -> falls to show_item
+    rv = client.post("/+serve/does-not-exist/file.css")
+    assert rv.status_code == 404
+    assert b"moin-header" in rv.data
+
+    # a bare hash matches no theme route (which needs <themeid>/<filename>)
+    rv = client.get("/_themes/923f4c803ba5")
+    assert rv.status_code == 404
+    assert b"moin-header" in rv.data
+
+    # POST is not served by the flask static route either
+    rv = client.post("/static/js/common.js")
+    assert rv.status_code == 404
+    assert b"moin-header" in rv.data
+
+
 @pytest.mark.parametrize("theme_name", ["topside", "focus"])
 @pytest.mark.parametrize(
     ("view_name", "special_view_title"),
