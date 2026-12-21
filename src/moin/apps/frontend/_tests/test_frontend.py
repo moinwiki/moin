@@ -959,6 +959,24 @@ def test_show_old_revision_of_renamed_item(client):
     assert rv.status_code == 200
 
 
+def test_nonexistent_revid_returns_404(client):
+    """
+    Regression test: prior_next_revs() looked up the user-supplied revid in the
+    item's revisions without checking that it is there, turning a request for a
+    nonexistent revision into an unhandled 500.
+    """
+    create_user("moin", "Xiwejr622")
+    login(client, "moin", "Xiwejr622")
+
+    item_name = "NonexistentRevItem"
+    modify_item(client, item_name, make_modify_form_data(item_name, content="hello\n", comment="revision"))
+
+    for view in ("frontend.show_item", "frontend.highlight_item", "frontend.show_item_meta"):
+        rv = client.get(url_for(view, item_name=item_name, rev="does-not-exist"))
+        assert rv.status_code == 404
+        assert f"The item '{item_name}' does not exist" in rv.text
+
+
 def test_diff_includes_revisions_from_before_a_rename(client):
     """
     Regression test: diff() built its ALL_REVS query from fqname.query, i.e.
