@@ -35,7 +35,7 @@ def prior_next_revs(revid, itemid):
             rev_ids.append(rev.revid)
         if revid not in rev_ids:
             # revid is user-supplied; a missing revision returns 404
-            abort(404)
+            abort(404, request.view_args["item_name"])
         prior_rev = next_rev = prior_mtime = next_mtime = None
         current_idx = rev_ids.index(revid)
         current_mtime = mtimes[current_idx]

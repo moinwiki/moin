@@ -974,6 +974,7 @@ def test_nonexistent_revid_returns_404(client):
     for view in ("frontend.show_item", "frontend.highlight_item", "frontend.show_item_meta"):
         rv = client.get(url_for(view, item_name=item_name, rev="does-not-exist"))
         assert rv.status_code == 404
+        assert f"The item '{item_name}' does not exist" in rv.text
 
 
 def test_diff_includes_revisions_from_before_a_rename(client):
