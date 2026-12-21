@@ -5,7 +5,7 @@
 Helper to get prior, current, and next revisions and modification times.
 """
 
-from flask import request
+from flask import abort, request
 from whoosh.query import Term
 from moin import flaskg
 from moin.constants.keys import ALL_REVS, CURRENT, ITEMID, MTIME
@@ -33,6 +33,9 @@ def prior_next_revs(revid, itemid):
         for rev in revs:
             mtimes.append(dict(rev.meta)["mtime"])
             rev_ids.append(rev.revid)
+        if revid not in rev_ids:
+            # revid is user-supplied; a missing revision returns 404
+            abort(404)
         prior_rev = next_rev = prior_mtime = next_mtime = None
         current_idx = rev_ids.index(revid)
         current_mtime = mtimes[current_idx]
