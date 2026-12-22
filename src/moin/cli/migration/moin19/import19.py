@@ -34,7 +34,7 @@ from moin.app import create_app
 from moin.cli._util import drop_and_recreate_index
 from moin.constants.keys import *  # noqa
 from moin.constants.contenttypes import CONTENTTYPE_USER, CHARSET19, CONTENTTYPE_MARKUP_OUT
-from moin.constants.itemtypes import ITEMTYPE_DEFAULT
+from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
 from moin.constants.namespaces import NAMESPACE_DEFAULT, NAMESPACE_USERPROFILES, NAMESPACE_USERS
 from moin.constants.rights import SPECIAL_USERS
 from moin.storage.error import NoSuchRevisionError
@@ -913,6 +913,8 @@ class UserRevision:
         self.uid = uid
         meta = self._process_usermeta(self._parse_userprofile())
         meta[CONTENTTYPE] = CONTENTTYPE_USER
+        meta[ITEMTYPE] = ITEMTYPE_USERPROFILE
+        meta[REV_NUMBER] = 1
         meta[UID_OLD] = uid
         meta[ITEMID] = make_uuid()
         meta[REVID] = make_uuid()
