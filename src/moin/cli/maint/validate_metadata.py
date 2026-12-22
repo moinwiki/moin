@@ -18,7 +18,7 @@ from flask.cli import FlaskGroup
 from moin import current_app, flaskg
 from moin.app import create_app
 from moin.cli._util import get_backends
-from moin.constants.keys import ITEMID, REVID, PARENTID, REV_NUMBER, MTIME
+from moin.constants.keys import ADDRESS, ITEMID, REVID, PARENTID, REV_NUMBER, MTIME
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.log import getLogger
 from moin.storage.middleware.serialization import get_rev_str, correcting_rev_iter
@@ -44,6 +44,8 @@ def _fix_if_bad(bad, meta, data, bad_revids, fix, backend):
         bad_revids.add(meta[REVID])
         if MTIME in meta:
             meta.pop(MTIME)  # store_revision adds the current timestamp
+        # user profiles imported from moin 1.9 have no address, but storing trusted metadata requires one
+        meta.setdefault(ADDRESS, "127.0.0.1")
         if fix:
             try:
                 item = current_app.storage.get_item(itemid=meta[ITEMID])

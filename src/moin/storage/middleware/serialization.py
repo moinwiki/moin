@@ -86,7 +86,8 @@ def correcting_rev_iter(backend: Backend):
         with data:
             if REV_NUMBER not in meta:
                 issues.append(f"{REV_NUMBER}_error {get_rev_str(meta)}: missing revision number")
-                meta[REV_NUMBER] = -1
+                # user profiles have only one revision, for other items maint-validate-metadata corrects the -1
+                meta[REV_NUMBER] = 1 if meta.get(NAMESPACE) == NAMESPACE_USERPROFILES else -1
 
             if ITEMTYPE not in meta:
                 itemtype = ITEMTYPE_DEFAULT

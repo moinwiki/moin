@@ -39,6 +39,7 @@ The processes below check for and optionally fix the following issues:
 * parent id for each revision should be the data id for the previous revision number for that item
 * every revision should have a revision number
 * an item should not have repeated revision numbers
+* every revision should have an itemtype (user profiles imported from moin 1.9 by older moin 2 versions have none)
 
 To check for invalid metadata, run the following command::
 
