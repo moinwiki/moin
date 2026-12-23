@@ -12,7 +12,7 @@ import pytest
 from moin import current_app
 from moin.cli.maint.validate_metadata import ValidateMetadata
 from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
-from moin.constants.keys import ADDRESS, ITEMTYPE, REV_NUMBER, REVID
+from moin.constants.keys import ADDRESS, BOOKMARKS, ITEMTYPE, REV_NUMBER, REVID
 from moin.user import create_user, User
 
 
@@ -60,3 +60,16 @@ def test_fix_keeps_existing_metadata(imported_profile):
     assert profile[REV_NUMBER] == 1
     assert profile[ITEMTYPE] == ITEMTYPE_DEFAULT
     assert profile[ADDRESS] == "192.0.2.1"
+
+
+def test_fix_bookmarks_stored_as_list(imported_profile):
+    interwikiname = current_app.cfg.interwikiname
+    # import19 used to store the bookmarks like this, see #2482
+    imported_profile[BOOKMARKS] = [[interwikiname, 1794693168], ["OtherWiki", 1700000000]]
+    current_app.storage.backend.store(imported_profile, BytesIO(b""))
+    assert ValidateMetadata("userprofiles", fix=True) == {imported_profile[REVID]}
+    assert ValidateMetadata("userprofiles") == set()
+
+    user = User(name="JoeDoe", password="12345")
+    assert user.profile[BOOKMARKS] == {interwikiname: 1794693168, "OtherWiki": 1700000000}
+    assert user.bookmark == 1794693168

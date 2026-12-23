@@ -8,7 +8,7 @@ MoinMoin - tests for moin.cli.migration.moin19.import19.
 from moin.cli.migration.moin19.import19 import UserRevision
 from moin.constants.contenttypes import CONTENTTYPE_USER
 from moin.constants.itemtypes import ITEMTYPE_USERPROFILE
-from moin.constants.keys import CONTENTTYPE, EMAIL, ENC_PASSWORD, ITEMTYPE, NAME, NAMESPACE, REV_NUMBER
+from moin.constants.keys import BOOKMARKS, CONTENTTYPE, EMAIL, ENC_PASSWORD, ITEMTYPE, NAME, NAMESPACE, REV_NUMBER
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 
 
@@ -19,7 +19,9 @@ def test_user_revision(tmp_path):
         "pVKNkwk7zPnidsKZWqi1CrQBpl2wuq36J/s6yTxjCnmaGzv/2.dAmM8fDY/"
     )
     (tmp_path / uid).write_text(
-        f"name=JoeDoe\nemail=joe@example.org\nenc_password={{PASSLIB}}{pw_hash}\n", encoding="utf-8"
+        f"name=JoeDoe\nemail=joe@example.org\nenc_password={{PASSLIB}}{pw_hash}\n"
+        "bookmarks{}=MyWiki:1794693168000000\tOtherWiki:1700000000000000\n",
+        encoding="utf-8",
     )
     meta = UserRevision(str(tmp_path), uid).meta
     assert meta[NAME] == ["JoeDoe"]
@@ -29,3 +31,4 @@ def test_user_revision(tmp_path):
     assert meta[CONTENTTYPE] == CONTENTTYPE_USER
     assert meta[ITEMTYPE] == ITEMTYPE_USERPROFILE
     assert meta[REV_NUMBER] == 1
+    assert meta[BOOKMARKS] == {"MyWiki": 1794693168, "OtherWiki": 1700000000}
