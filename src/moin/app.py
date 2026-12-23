@@ -427,7 +427,7 @@ def before_wiki():
 
     request_path = getattr(request, "path", "") if request else ""
 
-    if is_static_content(request_path) or request_path == "/+cspreport/log":
+    if _needs_no_wiki_setup():
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"skipping variable injection in before_wiki for {request.path}")
         setattr(flaskg, "no_variable_injection", True)
@@ -471,9 +471,12 @@ def teardown_wiki(response):
     """
     Teardown environment of wiki requests, stop timers.
     """
-    request_path = getattr(request, "path", "")
-    if is_static_content(request_path) or request_path == "/+cspreport/log":
+    if _needs_no_wiki_setup():
+        # before_wiki() skipped the setup for this request, so there
+        # is nothing to tear down.
         return response
+
+    request_path = getattr(request, "path", "")
 
     logger.debug("running teardown_wiki")
 
@@ -518,8 +521,30 @@ def teardown_wiki(response):
     return response
 
 
-def is_static_content(request_path: str) -> bool:
+# Endpoints that serve files and need no wiki setup in before_wiki().
+_STATIC_ENDPOINTS = frozenset(
+    {
+        "static",  # flask built-in /static/<path:filename>
+        "serve.files",  # /+serve/<name>/<path:filename>
+        "serve.index",  # /+serve/
+        "frontend.template",  # /+template/<path:filename>
+        "_themes.static",  # /_themes/<themeid>/<path:filename>
+    }
+)
+
+
+def _is_static_endpoint() -> bool:
+    """Check if routing resolved the current request to a static file endpoint."""
+    url_rule = request.url_rule if request else None
+    return url_rule is not None and url_rule.endpoint in _STATIC_ENDPOINTS
+
+
+def _needs_no_wiki_setup() -> bool:
     """
-    Check if content is static and does not need usual wiki handling
+    Check if the resolved request needs no wiki setup or teardown.
+
+    Decide by the endpoint, not the path: a POST, or a path no static
+    rule matches, falls through to show_item and needs the setup.
     """
-    return request_path.startswith(("/static/", "/+serve/", "/+template/", "/_themes/"))
+    request_path = getattr(request, "path", "") if request else ""
+    return request_path == "/+cspreport/log" or _is_static_endpoint()

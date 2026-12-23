@@ -876,7 +876,7 @@ def test_template_missing_file_returns_404(client):
     to render_template() with no handling for a template that doesn't
     exist, crashing with an unhandled TemplateNotFound -- e.g. a browser
     speculatively probing for a nonexistent *.js.map next to a served
-    .js file. Fixing that exposed a second bug: is_static_content() paths
+    .js file. Fixing that exposed a second bug: static file requests
     (which /+template/ is one of) skip the before_wiki() setup that
     injects cfg into the template context, so page_not_found()'s themed
     404.html crashed too (UndefinedError: 'cfg' is undefined) trying to
@@ -893,12 +893,77 @@ def test_template_missing_file_returns_404(client):
 def test_normal_item_404_is_still_themed(client):
     """
     page_not_found()'s plain-response fallback is scoped to
-    is_static_content() paths only -- an ordinary missing item must still
+    static file requests only -- an ordinary missing item must still
     get the normal themed 404 page.
     """
     rv = client.get(url_for("frontend.show_item", item_name="DoesNotExist"))
     assert rv.status_code == 404
     assert b"moin-header" in rv.data
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("post", "/+serve/does-not-exist/file.css"),  # serve blueprint is GET-only
+        ("get", "/_themes/923f4c803ba5"),  # bare hash matches no theme route
+        ("post", "/static/js/common.js"),  # flask static route is GET-only
+    ],
+)
+def test_static_prefix_fallthrough_to_show_item_does_not_crash(app, method, path):
+    """
+    Static-prefixed requests that no static route serves fall through to
+    show_item and must get a themed 404, not a 500.
+
+    Each case runs in a fresh app context: the client fixture shares one
+    context across requests, so flaskg left over from an earlier request
+    could mask a missing setup here.
+    """
+    with app.app_context(), app.test_client() as client:
+        rv = client.open(path, method=method)
+        assert rv.status_code == 404
+        assert b"moin-header" in rv.data
+
+
+class TestStaticRequestsSkipWikiSetup:
+    """
+    Genuine static requests skip the before_wiki() setup, and missing
+    files on static routes still get the plain 404. A fresh app context
+    per case makes "storage" not in flaskg a real check that the setup
+    was skipped.
+    """
+
+    @pytest.fixture(scope="class")
+    def cfg(self):
+        from moin._tests import wikiconfig
+
+        static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(views.__file__))), "static")
+
+        class Config(wikiconfig.Config):
+            serve_files = {"static": static_dir}
+
+        return Config
+
+    @pytest.mark.parametrize(
+        ("path", "status"),
+        [
+            ("/static/js/common.js", 200),
+            ("/static/does-not-exist.js", 404),
+            ("/+serve/static/js/common.js", 200),
+            ("/+serve/static/does-not-exist.js", 404),
+            ("/+template/dictionary.js", 200),
+            ("/+template/does-not-exist.js", 404),
+            ("/_themes/topside/css/theme.css", 200),
+            ("/_themes/topside/css/does-not-exist.css", 404),
+        ],
+    )
+    def test_static_request_skips_wiki_setup(self, app, path, status):
+        with app.app_context(), app.test_client() as client:
+            rv = client.get(path)
+            assert rv.status_code == status
+            assert "storage" not in flaskg
+            if status == 404:
+                # missing file on a static route: plain 404, no themed page
+                assert b"moin-header" not in rv.data
 
 
 @pytest.mark.parametrize("theme_name", ["topside", "focus"])
