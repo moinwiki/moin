@@ -81,17 +81,19 @@ class Converter(ConverterBase):
             nowiki_name = "highlight"
 
         if nowiki_name == "highlight":
+            lexer = pygments.lexers.get_lexer_by_name("text")
             # TODO: support Moin 1.9 options like numbers=on, start=222, step=10
-            optional_args = optional_args.split()[0]  # ignore all parameters except lexer name
-            try:
-                lexer = pygments.lexers.get_lexer_by_name(optional_args)
-            except ClassNotFound:
-                try:
-                    lexer = pygments.lexers.get_lexer_for_mimetype(optional_args)
-                except ClassNotFound:
+            if optional_args:
+                lexer_name = optional_args.split(maxsplit=1)[0]
+                for get_lexer in (pygments.lexers.get_lexer_by_name, pygments.lexers.get_lexer_for_mimetype):
+                    try:
+                        lexer = get_lexer(lexer_name)
+                        break
+                    except ClassNotFound:
+                        pass
+                else:
                     self.invalid_args(elem, all_nowiki_args)
-                    lexer = pygments.lexers.get_lexer_by_name("text")
-        if lexer:
+
             blockcode = moin_page.blockcode(attrib={moin_page.class_: "highlight"})
             pygments.highlight(content, lexer, TreeFormatter(), blockcode)
             elem.append(blockcode)
