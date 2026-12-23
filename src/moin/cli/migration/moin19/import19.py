@@ -976,9 +976,9 @@ class UserRevision:
         metadata[SUBSCRIPTIONS] = self.migrate_subscriptions(metadata.get("subscribed_pages", []))
 
         # convert bookmarks from usecs (and str) to secs (int)
-        metadata[BOOKMARKS] = [
-            (interwiki, int(bookmark) // 1000000) for interwiki, bookmark in metadata.get(BOOKMARKS, {}).items()
-        ]
+        metadata[BOOKMARKS] = {
+            interwiki: int(bookmark) // 1000000 for interwiki, bookmark in metadata.get(BOOKMARKS, {}).items()
+        }
 
         old_css_url = metadata.get("css_url")
         if old_css_url:

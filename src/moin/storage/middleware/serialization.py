@@ -20,7 +20,7 @@ import json
 
 from werkzeug.wsgi import LimitedStream
 
-from moin.constants.keys import NAME, ITEMTYPE, SIZE, NAMESPACE, REVID, ITEMID, REV_NUMBER, HASH_ALGORITHM
+from moin.constants.keys import BOOKMARKS, NAME, ITEMTYPE, SIZE, NAMESPACE, REVID, ITEMID, REV_NUMBER, HASH_ALGORITHM
 from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
 from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.storage.backends.stores import Backend
@@ -95,6 +95,11 @@ def correcting_rev_iter(backend: Backend):
                     itemtype = ITEMTYPE_USERPROFILE
                 issues.append(f"{ITEMTYPE}_error {get_rev_str(meta)}: missing itemtype ({itemtype})")
                 meta[ITEMTYPE] = itemtype
+
+            if isinstance(meta.get(BOOKMARKS), list):
+                # import19 used to store a list of (interwiki name, timestamp) pairs
+                issues.append(f"{BOOKMARKS}_error {get_rev_str(meta)}: list instead of dict")
+                meta[BOOKMARKS] = dict(meta[BOOKMARKS])
 
             tfw = TrackingFileWrapper(data)
             while tfw.read(64 * 1024):

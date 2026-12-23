@@ -40,6 +40,7 @@ The processes below check for and optionally fix the following issues:
 * every revision should have a revision number
 * an item should not have repeated revision numbers
 * every revision should have an itemtype (user profiles imported from moin 1.9 by older moin 2 versions have none)
+* bookmarks of a user profile should be stored as a dict (older moin 2 versions imported them from moin 1.9 as a list)
 
 To check for invalid metadata, run the following command::
 
