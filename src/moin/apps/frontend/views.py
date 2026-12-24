@@ -2861,7 +2861,7 @@ def usersettings():
             form = form_classes[part].from_flat(request.form)
 
             # save response to a dict as we can't use HTTP redirects or flash() for XHR requests
-            response: dict[str, Any] = {"part": part, "values": [], "flash": [], "redirect": None}
+            response: dict[str, Any] = {"part": part, "values": [], "flash": [], "errors": [], "redirect": None}
 
             if form.validate():
                 # successfully modified everything
@@ -2938,7 +2938,15 @@ def usersettings():
             if is_xhr:
                 # if it is a XHR request, set the form values in the response object
                 # and send the response encoded as an JSON object
-                response["values"] = form.flatten()
+                values = form.flatten()
+                if part == "password":
+
+                    def clear_password(item):
+                        return (item[0], "") if item[0].startswith("password") else item
+
+                    values = [clear_password(item) for item in values]
+                response["values"] = values
+                response["errors"] = form.errors
                 return jsonify(**response)
 
             # if it is not a XHR request but there is an redirect pending, we use a normal HTTP redirect
