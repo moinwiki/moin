@@ -9,6 +9,7 @@ MoinMoin - CLI command to validate/repair item metadata.
 """
 
 import click
+import io
 
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -47,6 +48,9 @@ def _fix_if_bad(bad, meta, data, bad_revids, fix, backend):
         # user profiles imported from moin 1.9 have no address, but storing trusted metadata requires one
         meta.setdefault(ADDRESS, "127.0.0.1")
         if fix:
+            # Read the existing data into memory. This is required to avoid reading and writing the
+            # same data file, because the fs store truncates it before the data is read.
+            data = io.BytesIO(data.read())
             try:
                 item = current_app.storage.get_item(itemid=meta[ITEMID])
                 rev = item.get_revision(meta[REVID])
