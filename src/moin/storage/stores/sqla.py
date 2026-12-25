@@ -18,9 +18,7 @@ from io import BytesIO
 
 from sqlalchemy import create_engine, select, MetaData, Table, Column, String, LargeBinary
 from sqlalchemy.pool import StaticPool
-from sqlalchemy.exc import IntegrityError
 
-from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from moin.storage.error import StorageError
 
 from . import BytesStoreBase, FileStoreBase
@@ -139,14 +137,10 @@ class SQLAlchemyStoreMixin:
     def _setitem(self, key, value):
         with self._engine().connect() as conn:
             with conn.begin():
-                try:
+                # update first: on some databases, a failed insert would abort the transaction
+                result = conn.execute(self.table.update().where(self.table.c.key == key).values(value=value))
+                if result.rowcount == 0:
                     conn.execute(self.table.insert().values(key=key, value=value))
-                except IntegrityError:
-                    if NAMESPACE_USERPROFILES in self.db_uri:
-                        # userprofiles namespace does support revisions so we update existing row
-                        conn.execute(self.table.update().values(key=key, value=value))
-                    else:
-                        raise
 
 
 class BytesStore(SQLAlchemyStoreMixin, BytesStoreBase):
