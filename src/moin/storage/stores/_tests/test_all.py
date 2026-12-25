@@ -51,6 +51,15 @@ def test_len(store):
     assert len(store) == 0
 
 
+def test_setitem_overwrite(store):
+    store["1"] = b"one"
+    store["2"] = b"two"
+    store["1"] = b"new"
+    assert store["1"] == b"new"
+    assert store["2"] == b"two"
+    assert len(store) == 2
+
+
 def test_perf(store):
     # XXX: introduce perf test option
     pytest.skip("Usually we do not run performance tests.")

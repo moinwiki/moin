@@ -20,9 +20,8 @@ import base64
 import zlib
 
 from io import BytesIO
-from sqlite3 import connect, Row, IntegrityError
+from sqlite3 import connect, Row
 
-from moin.constants.namespaces import NAMESPACE_USERPROFILES
 from . import BytesStoreBase, FileStoreBase
 
 
@@ -125,16 +124,7 @@ class SqliteStoreMixin:
         compressed = self._compress(value)
         with self.conn:
             base64_value = base64.b64encode(compressed).decode()  # a string in base64 encoding
-            try:
-                self.conn.execute(f"insert into {self.table_name} values (?, ?)", (key, base64_value))
-            except IntegrityError:
-                if NAMESPACE_USERPROFILES in self.db_name:
-                    # The userprofiles namespace does not support revisions, so we update the existing row
-                    self.conn.execute(
-                        'UPDATE {0} SET value = "{2}" WHERE key = "{1}"'.format(self.table_name, key, base64_value)
-                    )
-                else:
-                    raise
+            self.conn.execute(f"insert or replace into {self.table_name} values (?, ?)", (key, base64_value))
 
 
 class BytesStore(SqliteStoreMixin, BytesStoreBase):
