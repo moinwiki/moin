@@ -12,7 +12,9 @@ import pytest
 from moin import current_app
 from moin.cli.maint.validate_metadata import ValidateMetadata
 from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_USERPROFILE
-from moin.constants.keys import ADDRESS, BOOKMARKS, ITEMTYPE, REV_NUMBER, REVID
+from moin.constants.keys import ADDRESS, BOOKMARKS, CONTENTTYPE, ITEMTYPE, NAME, PARENTID, REV_NUMBER, REVID, SIZE
+from moin.storage import BACKEND_DEFAULT
+from moin.storage.backends.stores import Backend
 from moin.user import create_user, User
 
 
@@ -73,3 +75,34 @@ def test_fix_bookmarks_stored_as_list(imported_profile):
     user = User(name="JoeDoe", password="12345")
     assert user.profile[BOOKMARKS] == {interwikiname: 1794693168, "OtherWiki": 1700000000}
     assert user.bookmark == 1794693168
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["indexed", "unindexed"])
+def test_fix_keeps_data(_req_ctx, tmp_path, monkeypatch, indexed):
+    # the fs store reads and writes the same data file when a revision is overwritten
+    backend = Backend.from_uri(f"fs:{tmp_path}/%(kind)s")
+    backend.create()
+    monkeypatch.setitem(current_app.cfg.backend_mapping, BACKEND_DEFAULT, backend)
+
+    contents = {}
+    for rev_number in (1, 2):
+        content = bytes(range(256)) * 1024 * rev_number
+        meta = {NAME: ["Example"], ITEMTYPE: ITEMTYPE_DEFAULT, CONTENTTYPE: "application/octet-stream"}
+        current_app.storage["Example"].store_revision(meta, BytesIO(content))
+        revid = meta[REVID]
+        contents[revid] = content
+        if not indexed:
+            current_app.storage.remove_revision(revid, async_=False)
+        del meta[ITEMTYPE]
+        meta.pop(REV_NUMBER, None)
+        meta.pop(PARENTID, None)
+        backend.store(meta, BytesIO(content))
+
+    assert ValidateMetadata(BACKEND_DEFAULT, fix=True) == set(contents)
+    assert ValidateMetadata(BACKEND_DEFAULT) == set()
+    for revid, content in contents.items():
+        meta, data = backend.retrieve(revid)
+        with data:
+            assert data.read() == content
+        assert meta[SIZE] == len(content)
+        assert meta[ITEMTYPE] == ITEMTYPE_DEFAULT
