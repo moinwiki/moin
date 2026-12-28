@@ -1033,11 +1033,12 @@ class IndexingMiddleware:
             if regex:
                 try:
                     with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", FutureWarning)
+                        warnings.simplefilter("error", FutureWarning)
                         regex_re = re.compile(regex, re.IGNORECASE)
-                except re.error:
+                except (re.error, FutureWarning):
                     # callers may pass an unvalidated pattern; an invalid
-                    # one yields no hits instead of crashing the search
+                    # or ambiguous one yields no hits instead of crashing
+                    # the search or leaking a warning
                     return
             for hit in searcher.search(q, **kw):
                 if regex_re and not regex_re.search(hit[NAME][0]):
