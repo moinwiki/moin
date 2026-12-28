@@ -91,3 +91,13 @@ class TestItemListMacro:
         assert 'a href="/parent/item01">parent/item01' in rendered
         assert "item02" not in rendered
         assert "other" not in rendered
+
+    @pytest.mark.parametrize(
+        "heading,title", [("= Some Title =", "Some Title"), ("= E=mc2 =", "E=mc2"), ("== a == b ==", "a == b")]
+    )
+    def test_ItemListItemTitle(self, heading, title):
+        update_item("item01", meta, f"{heading}\nsome-content")
+        update_item("TestItemList05", meta, '<<ItemList(item="",startswith="item",display="ItemTitle")>>')
+
+        rendered = Item.create("TestItemList05").content.render_data()
+        assert f'a href="/item01">{title}</a>' in rendered

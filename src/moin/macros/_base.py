@@ -102,7 +102,7 @@ def extract_h1(item_name):
         line = line.rstrip()
         if line:
             if line.startswith("=") and line.endswith("="):
-                title = line.replace("=", "").strip()
+                title = line.strip("=").strip()
                 return title
     return _("No heading found in item: {item_name}").format(item_name=item_name)
 
