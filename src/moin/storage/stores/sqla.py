@@ -137,10 +137,12 @@ class SQLAlchemyStoreMixin:
     def _setitem(self, key, value):
         with self._engine().connect() as conn:
             with conn.begin():
-                # update first: on some databases, a failed insert would abort the transaction
-                result = conn.execute(self.table.update().where(self.table.c.key == key).values(value=value))
-                if result.rowcount == 0:
+                # look for the key first: on some databases, a failed insert would abort the transaction, and the
+                # rowcount of an update does not count rows that already have this value
+                if conn.execute(select(self.table.c.key).where(self.table.c.key == key)).first() is None:
                     conn.execute(self.table.insert().values(key=key, value=value))
+                else:
+                    conn.execute(self.table.update().where(self.table.c.key == key).values(value=value))
 
 
 class BytesStore(SQLAlchemyStoreMixin, BytesStoreBase):

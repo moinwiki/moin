@@ -58,6 +58,10 @@ def test_setitem_overwrite(store):
     assert store["1"] == b"new"
     assert store["2"] == b"two"
     assert len(store) == 2
+    # overwriting with the same value
+    store["1"] = b"new"
+    assert store["1"] == b"new"
+    assert len(store) == 2
 
 
 def test_perf(store):
