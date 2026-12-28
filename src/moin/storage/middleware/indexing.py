@@ -57,6 +57,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -1031,7 +1032,9 @@ class IndexingMiddleware:
             regex_re = None
             if regex:
                 try:
-                    regex_re = re.compile(regex, re.IGNORECASE)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", FutureWarning)
+                        regex_re = re.compile(regex, re.IGNORECASE)
                 except re.error:
                     # callers may pass an unvalidated pattern; an invalid
                     # one yields no hits instead of crashing the search
