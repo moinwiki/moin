@@ -115,6 +115,26 @@ class TestInclude:
             in rendered
         )
 
+    def test_IncludeExpandsNowiki(self):
+        wiki = {CONTENTTYPE: "text/x.moin.wiki;charset=utf-8"}
+        update_item("page1", wiki, "{{page2}}")
+
+        update_item("page2", wiki, "{{{\nthis is nowiki\n}}}")
+        rendered = Item.create("page1").content.render_data()
+        assert "<pre>this is nowiki</pre>" in rendered
+        assert "nowiki-args" not in rendered
+
+        # a transclusion within the nowiki block of a transcluded item
+        update_item("page2", wiki, "{{{#!wiki\n{{page3}}\n}}}")
+        update_item("page3", wiki, "{{{\nnested nowiki\n}}}")
+        rendered = Item.create("page1").content.render_data()
+        assert "<pre>nested nowiki</pre>" in rendered
+
+        # a transclusion loop via nowiki blocks
+        update_item("page3", wiki, "{{{#!wiki\n{{page2}}\n}}}")
+        rendered = Item.create("page1").content.render_data()
+        assert "Error: Transclusion loop via: page2, page3, page2" in rendered
+
     def test_InlineInclude(self):
 
         update_item("page1", {CONTENTTYPE: "text/x.moin.wiki;charset=utf-8"}, "before {{page2}} after")

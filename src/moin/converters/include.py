@@ -209,6 +209,7 @@ class Converter(ConverterBase):
         self.stack: list[Iri | None] = []
         self.style_attr_filter = StyleAttrFilter(context.allow_style_attributes)
         self.style_converter = StyleConverter() if context.convert_inline_style else None
+        self.nowiki_converter = default_registry.get(type_moin_document, type_moin_document, nowiki="expandall")
 
     def __call__(self, tree: Any) -> Any:
         self.stack.clear()
@@ -363,6 +364,8 @@ class Converter(ConverterBase):
                     with page:
                         page_doc = page.content.internal_representation(attributes=Arguments(keyword=elem.attrib))
 
+                    # nowiki blocks of the container are already expanded, those of the transcluded item are not
+                    page_doc = self.nowiki_converter(page_doc)
                     self.recurse(page_doc, page_href)
 
                     page_doc = mark_item_as_transclusion(page_doc, page)
