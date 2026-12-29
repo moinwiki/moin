@@ -39,7 +39,7 @@
                 {%- set count = [0] %}
                     {%- for result in results %}
                         {%- set fullname = theme_supp.get_fullname(result) %}
-                        {%- set permission = flaskg.storage.may_read_rev(result) %}
+                        {%- set permission = flaskg.storage.may_read_rev(result, None, idx_name) %}
                         {%- if permission %}
                             <p class="moin-search-match">
                                 <span class="moin-search-name">

@@ -823,6 +823,7 @@ example below shows an entry for the default namespace::
 
 As shown above, `before`, `default` and  `after` ACLs are specified. The `default` ACL
 is only used if no ACL is specified in the metadata of the target item.
+Permission checks always use the current revision's ACL; a revision's own stored ACL is ignored.
 
 .. digraph:: acl_order
 
