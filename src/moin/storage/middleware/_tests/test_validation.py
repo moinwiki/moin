@@ -12,6 +12,7 @@ from moin.constants import keys
 from moin.constants.contenttypes import CONTENTTYPE_USER
 from moin.utils.names import CompositeName
 from moin.utils.crypto import make_uuid
+import pytest
 
 
 class TestValidation:
@@ -105,3 +106,31 @@ class TestValidation:
             if e.name in (keys.SUBSCRIPTIONS,):
                 for value in e:
                     assert not value.valid
+
+
+@pytest.mark.parametrize(
+    "key,value,expected",
+    [
+        (keys.NAME, "Ünicode name (1)", True),
+        (keys.NAME, "a\tb", False),
+        (keys.NAME, "a\nb", False),
+        (keys.NAME, "a\x00", False),
+        (keys.NAME, "main/a\x7fb", False),
+        (keys.NAME, "a\x85b", False),
+        (keys.NAME_OLD, "a\tb", True),
+        (keys.TAGS, "two words, ümlaut", True),
+        (keys.TAGS, "a\tb", False),
+        (keys.TAGS, "a\r\nb", False),
+        (keys.TAGS, "a\x1bb", False),
+    ],
+)
+def test_control_characters(key, value, expected):
+    state = {
+        "trusted": True,
+        keys.NAME: ["somename"],
+        keys.NAMESPACE: "",
+        keys.FQNAME: CompositeName("", "", "somename"),
+    }
+    m = ContentMetaSchema({key: [value]})
+    m.validate(state)
+    assert m[key][0].valid is expected
