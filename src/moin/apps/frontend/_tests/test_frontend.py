@@ -933,7 +933,8 @@ class TestStaticRequestsSkipWikiSetup:
     """
 
     @pytest.fixture(scope="class")
-    def cfg(self):
+    @classmethod
+    def cfg(cls):
         from moin._tests import wikiconfig
 
         static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(views.__file__))), "static")

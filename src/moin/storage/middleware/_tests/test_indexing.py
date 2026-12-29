@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from io import BytesIO
 import hashlib
+import warnings
 import pytest
 
 from whoosh.query import Every, Term
@@ -361,6 +362,18 @@ class TestIndexingMiddleware(TestIndexingMiddlewareBase):
         item.store_revision({NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT}, BytesIO(b"1st"))
         query = Term(NAME_EXACT, item_name)
         assert list(flaskg.storage.search_meta(query, regex="[[[")) == []
+
+    def test_search_meta_ambiguous_regex_returns_empty(self):
+        # A regex that compiles but raises a FutureWarning for an ambiguous
+        # nested character set must also yield no hits without leaking the
+        # warning to the caller.
+        item_name = "foo"
+        item = self.get_item(item_name)
+        item.store_revision({NAME: [item_name], ITEMTYPE: ITEMTYPE_DEFAULT}, BytesIO(b"1st"))
+        query = Term(NAME_EXACT, item_name)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            assert list(flaskg.storage.search_meta(query, regex="[[a]")) == []
 
     def test_search_meta_valid_regex_matches(self):
         # Control: a compiling regex still filters hits normally.

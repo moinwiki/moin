@@ -57,6 +57,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -1031,10 +1032,13 @@ class IndexingMiddleware:
             regex_re = None
             if regex:
                 try:
-                    regex_re = re.compile(regex, re.IGNORECASE)
-                except re.error:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error", FutureWarning)
+                        regex_re = re.compile(regex, re.IGNORECASE)
+                except (re.error, FutureWarning):
                     # callers may pass an unvalidated pattern; an invalid
-                    # one yields no hits instead of crashing the search
+                    # or ambiguous one yields no hits instead of crashing
+                    # the search or leaking a warning
                     return
             for hit in searcher.search(q, **kw):
                 if regex_re and not regex_re.search(hit[NAME][0]):
