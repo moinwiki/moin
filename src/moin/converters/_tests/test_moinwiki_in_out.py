@@ -232,6 +232,17 @@ continuation of no bullet list""",
             "[[file://///server/share/filename%20with%20spaces.txt|link to filename.txt]]",
             "[[file://///server/share/filename%20with%20spaces.txt|link to filename.txt]]",
         ),
+        # query strings
+        (
+            "[[https://www.youtube.com/watch?v=kF-Hx2Yb1zQ&t=30|video]]",
+            "[[https://www.youtube.com/watch?v=kF-Hx2Yb1zQ&t=30|video]]",
+        ),
+        (
+            "[[https://example.org/search?q=moin+wiki&file=doc.pdf#top|search]]",
+            "[[https://example.org/search?q=moin+wiki&file=doc.pdf#top|search]]",
+        ),
+        ("[[https://example.org/view?id|no value]]", "[[https://example.org/view?id|no value]]"),
+        ("[[https://example.org/?a=1%7C2|escaped separator]]", "[[https://example.org/?a=1%7C2|escaped separator]]"),
     ]
 
     @pytest.mark.usefixtures("_app_ctx")

@@ -217,14 +217,11 @@ class Converter(ConverterBase):
             href, fragment = href
         else:
             href, fragment = href[0], ""
-        href = href.split("?")
-        args = ""
-        if len(href) > 1:
-            # With normal
-            args = "".join(["&" + s for s in findall(r"(?:^|;|,|&|)(\w+=\w+)(?:,|&|$|)", href[1])])
-        href = href[0].split("wiki.local:")[-1]
-        if args:
-            args = "?" + args[1:]
+        href, _, query = href.partition("?")
+        href = href.split("wiki.local:")[-1]
+        # moinwiki_in puts a "&" before the first argument of a local link, a raw "|" would end the link target
+        query = query.lstrip("&").replace("|", "%7C")
+        args = "?" + query if query else ""
         if fragment:
             args += "#" + fragment
         text = self.open_children(elem)

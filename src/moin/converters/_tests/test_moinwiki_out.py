@@ -97,6 +97,10 @@ class TestConverter(Base):
             "[[MoinMoin:MoinMoinWiki?action=diff&rev1=1&rev2=2|MoinMoin Wiki]]",
         ),
         (
+            '<page:a xlink:href="https://example.org/a?next=/home&amp;file=doc.pdf">query string</page:a>',
+            "[[https://example.org/a?next=/home&file=doc.pdf|query string]]",
+        ),
+        (
             '<page:a xlink:href="attachment:HelpOnImages/pineapple.jpg?do=get">a pineapple</page:a>',
             "[[attachment:HelpOnImages/pineapple.jpg?do=get|a pineapple]]",
         ),
