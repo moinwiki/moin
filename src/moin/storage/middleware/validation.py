@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import time
 import re
+import unicodedata
 
 from flatland import Dict, Element, List, Unset, Boolean, Integer, String
 from flatland.validation import Validator
@@ -63,6 +64,13 @@ class UuidValidator(Validator):
 
 
 uuid_validator = UuidValidator()
+
+
+def has_control_chars(value: str) -> bool:
+    """
+    Return True if value contains a control character (Unicode category Cc, e.g. tab or newline).
+    """
+    return any(unicodedata.category(c) == "Cc" for c in value)
 
 
 class ItemidValidator(Validator):
@@ -126,12 +134,16 @@ class NameValidator(Validator):
     Validate a (item/revision) name.
     """
 
+    allow_control_chars = False
+
     def validate(self, element: Element, state: ValidationState) -> bool:
         if element.raw is Unset:
             element.set(state[keys.NAME])
         v = element.value
         if not isinstance(v, str):
             return self.note_error(element, state, message="Name value must be of type str")
+        if not self.allow_control_chars and has_control_chars(v):
+            return self.note_error(element, state, message="Name value must not contain control characters")
         if v != v.strip():
             return self.note_error(element, state, message="Name value must not be surrounded by whitespace characters")
         if v.startswith("+"):  # used for views, like /+meta/<itemname>
@@ -179,6 +191,8 @@ class TagValidator(Validator):
         v = element.value
         if not isinstance(v, str):
             return self.note_error(element, state, message="Tag value must be of type str")
+        if has_control_chars(v):
+            return self.note_error(element, state, message="Tag value must not contain control characters")
         if v != v.strip():
             return self.note_error(element, state, message="Tag value must not be surrounded by whitespace characters")
         return True
@@ -461,7 +475,10 @@ common_meta = (
     String.named(keys.PARENTID).validated_by(uuid_validator).using(optional=True),
     String.named(keys.NAMESPACE).using(strip=False).validated_by(namespace_validator),
     List.named(keys.NAME).of(String.using(strip=False).validated_by(name_validator)).using(optional=True),
-    List.named(keys.NAME_OLD).of(String.using(strip=False).validated_by(name_validator)).using(optional=True),
+    # old names may contain control characters, such items must remain renamable
+    List.named(keys.NAME_OLD)
+    .of(String.using(strip=False).validated_by(NameValidator(allow_control_chars=True)))
+    .using(optional=True),
     Integer.named(keys.MTIME).validated_by(ModificationTimeValidator()),
     String.named(keys.ACTION).validated_by(ActionValidator()),
     String.named(keys.ACL).validated_by(AclValidator()),
