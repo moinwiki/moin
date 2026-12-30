@@ -108,6 +108,37 @@ class TestConverter(Base):
             '<page:a xlink:href="attachment:filename.txt">attachment:filename.txt</page:a>',
             "[[attachment:filename.txt]]",
         ),
+        # RFC 3986 query-string edge cases
+        (
+            '<page:a xlink:href="https://example.org/search?a=1&amp;a=2&amp;empty=&amp;flag&amp;encoded=%26%3D%2B&amp;path=/a/b?next=1">query</page:a>',
+            "[[https://example.org/search?a=1&a=2&empty=&flag&encoded=%26%3D%2B&path=/a/b?next=1|query]]",
+        ),
+        (
+            '<page:a xlink:href="https://example.org/search?&amp;a=1">query</page:a>',
+            "[[https://example.org/search?&a=1|query]]",
+        ),
+        # Preserve explicitly empty query component
+        (
+            '<page:a xlink:href="https://example.org/search?">empty query</page:a>',
+            "[[https://example.org/search?|empty query]]",
+        ),
+        (
+            '<page:a xlink:href="https://example.org/search?q=one%20two&amp;next=/home#section">query and fragment</page:a>',
+            "[[https://example.org/search?q=one%20two&next=/home#section|query and fragment]]",
+        ),
+        (
+            '<page:a xlink:href="https://example.org/search?q=%5D%5D&amp;value=a%26b">encoded delimiters</page:a>',
+            "[[https://example.org/search?q=%5D%5D&value=a%26b|encoded delimiters]]",
+        ),
+        (
+            '<page:a xlink:href="https://example.org/search?q=one|two">pipe separator</page:a>',
+            "[[https://example.org/search?q=one%7Ctwo|pipe separator]]",
+        ),
+        # Preserve leading ampersand in query string
+        (
+            '<page:a xlink:href="https://example.org/search?&amp;a=1">leading ampersand</page:a>',
+            "[[https://example.org/search?&a=1|leading ampersand]]",
+        ),
     ]
 
     @pytest.mark.parametrize("input,output", data)

@@ -792,7 +792,7 @@ class Converter(ConverterMacro):
                 link_item, fragment = link_item, None
             path = link_item
             if query:
-                query = "&" + "&".join(query)
+                query = "&".join(query)
             else:
                 query = None
             target = Iri(scheme="wiki.local", path=path, query=query, fragment=fragment)
