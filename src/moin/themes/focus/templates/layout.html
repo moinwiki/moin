@@ -128,7 +128,7 @@
                     <div id="moin-navibar" class="panel" data-expanded_quicklinks_size="{{ cfg.expanded_quicklinks_size }}">
                         {% for cls, url, text, title, iconcls in navibar_items %}
                             <div class="{{ cls }}">
-                                <a href="{{ url }}" {% if title %}title="{{ title }} : {{ url|safe }}"{% else %}title="{{ url|safe }}"{% endif %}>
+                                <a href="{{ url }}" {% if title %}title="{{ title }} : {{ url }}"{% else %}title="{{ url }}"{% endif %}>
                                     <i class="{{ iconcls }}"></i>
                                     <span>{{ text }}</span>
                                 </a>
