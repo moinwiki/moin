@@ -34,6 +34,27 @@ function _(text) {
     return $.i18n._(text);
 }
 
+function asBool(value) {
+    if (typeof value == "boolean") {
+        return value
+    }
+    value = String(value).toLowerCase();
+    return value == '1' || value == 'true' || value == 'on' || value == 'yes';
+}
+
+function setInputValue(elem, value) {
+    if (!elem.is("input")) {
+        console.error("expecting input element");
+        return;
+    }
+    const elemType = elem.attr("type");
+    if (elemType == "checkbox" || elemType == "radio") {
+        elem.prop('checked', asBool(value));
+    } else {
+        elem.val(value);
+    }
+}
+
 // Grow / shrink a textarea's height to fit its content while the user is typing.
 // Replaces the (archived) autosize library. A CSS min-height (e.g. .moin-autosize) still applies.
 function autosizeTextarea(textarea) {
@@ -548,10 +569,28 @@ MoinMoin.prototype.enhanceUserSettings = function () {
                 return;
             }
 
+            // display validation errors
+            if  ('errors' in data) {
+                const formEl = form[0];
+                let div = formEl.querySelector('.validation-errors');
+                if (!div) {
+                    div = document.createElement('div');
+                    div.className = 'validation-errors';
+                    formEl.querySelector('dl')?.before(div);
+                }
+                const spans = data.errors.map(error => {
+                    const span = document.createElement('span');
+                    span.className = 'moin-error';
+                    span.textContent = error;
+                    return span;
+                });
+                div.replaceChildren(...spans);
+            }
+
             // set form values returned by the server
             for (const [name, value] of $(data.values)) {
                 const elem = form.find(`:input[name=${name}]`);
-                elem.value = value;
+                setInputValue(elem, value);
             }
 
             // check if form processing gave back an error;
