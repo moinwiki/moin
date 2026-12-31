@@ -1246,7 +1246,9 @@ class Item:
                 if currentrev is not None:
                     # we don't have (new) data, just copy the old one.
                     # a valid usecase of this is to just edit metadata.
-                    data = currentrev.data
+                    # Read it into memory first: the fs store truncates the data file before
+                    # reading it when the old dataid is reused for the new revision.
+                    data = currentrev.data.read()
                 else:
                     data = b""
 
