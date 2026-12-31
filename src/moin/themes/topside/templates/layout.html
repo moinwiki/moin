@@ -45,7 +45,7 @@
                         <li class="moin-panel-heading">{{ _('Navigation') }}</li>
                         {% for cls, url, text, title, iconcls in navibar_items %}
                             <li class="{{ cls }}">
-                                <a href="{{ url }}" {% if title %}title="{{ title }} : {{ url|safe }}"{% else %}title="{{ url|safe }}"{% endif %}>{{ text }}</a>
+                                <a href="{{ url }}" {% if title %}title="{{ title }} : {{ url }}"{% else %}title="{{ url }}"{% endif %}>{{ text }}</a>
                             </li>
                         {%- endfor %}
                     </ul>

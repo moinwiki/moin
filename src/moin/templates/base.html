@@ -73,7 +73,7 @@
                 {%- if css_classes %}
                     <style {{ utils.nonce() }}>
                       {%- for name, definition in css_classes.items() %}
-                        .{{ name | safe }} { {{ definition | css_escape | safe }} }
+                        .{{ name | css_escape | safe }} { {{ definition | css_escape | safe }} }
                       {%- endfor %}
                     </style>
                 {% endif %}

@@ -767,7 +767,7 @@ def css_escape(s: str) -> str:
     """
 
     def _esc_char(c):
-        return c if c.isprintable() else "\\{:06x}".format(ord(c))
+        return c if c.isprintable() and c not in "<>{}" else "\\{:06x}".format(ord(c))
 
     return "".join(_esc_char(c) for c in s)
 

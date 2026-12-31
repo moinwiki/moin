@@ -282,6 +282,40 @@ class TestFrontend:
         # The external link must be escaped in the href attribute, too.
         assert 'href="http://example.org/&#39;x&amp;y=1"' in html
 
+    def test_css_escapes_html_in_style(self, client, monkeypatch):
+        # A malicious CSS definition must not be able to terminate the style element and inject executable HTML
+        payload = (
+            "color: red; }</style>" "<img src=x onerror=alert(document.domain)>" "<style> .injected { color: blue;"
+        )
+
+        # Inject css_classes into a normal frontend template render using base.html and its css_escape filter
+        original_render_template = views.render_template
+
+        def render_template_with_css(template_name, **context):
+            context["css_classes"] = {"xss-test": payload}
+            return original_render_template(template_name, **context)
+
+        monkeypatch.setattr(views, "render_template", render_template_with_css)
+
+        response = client.get(url_for("frontend.search"))
+        html = response.get_data(as_text=True)
+
+        assert response.status_code == 200
+
+        # Normal CSS declarations must remain unchanged.
+        assert ".xss-test { color: red;" in html
+
+        # HTML-sensitive characters must be CSS-escaped.
+        assert r"\00003c/style\00003e" in html
+        assert r"\00003cimg" in html
+
+        # The injected HTML must not appear as actual markup.
+        assert "</style><img" not in html
+        assert "<img src=x onerror=" not in html
+
+        # The original malicious payload must not appear unescaped.
+        assert payload not in html
+
     def test_jfu_server(self):
         self._test_view_post(
             "frontend.jfu_server",
