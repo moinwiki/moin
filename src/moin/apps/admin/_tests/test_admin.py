@@ -105,3 +105,51 @@ class TestItemReports:
         assert "ReportWanted" in html and "ReportAlpha" not in html
         html = get("frontend.global_tags")
         assert "tag1" in html and "tag2" in html
+
+
+class TestModifyACL:
+    @pytest.fixture
+    def cfg(self):
+        class Config(wikiconfig.Config):
+            acl_functions = "AdminUser:superuser"
+
+        return Config
+
+    def test_modify_acl_keeps_revision_content(self, client, tmp_path, monkeypatch):
+        from moin import current_app
+        from moin._tests import update_item
+        from moin.constants.keys import REVID
+        from moin.items import Item
+        from moin.storage import BACKEND_DEFAULT
+        from moin.storage.backends.stores import Backend
+
+        # use a filesystem store: reusing a dataid makes it truncate the data file before reading it
+        backend = Backend.from_uri(f"fs:{tmp_path}/%(kind)s")
+        backend.create()
+        monkeypatch.setitem(current_app.cfg.backend_mapping, BACKEND_DEFAULT, backend)
+
+        create_user("AdminUser", "Xiwejr622")
+        login(client, "AdminUser", "Xiwejr622")
+        content = b"page content that must survive an ACL change"
+        update_item(
+            "ACLPage", {ACL: "AdminUser:read,write,admin All:read", CONTENTTYPE: "application/octet-stream"}, content
+        )
+        old_revid = Item.create("ACLPage").meta[REVID]
+
+        response = client.post(
+            url_for("admin.modify_acl", item_name="ACLPage"), data={"ACLPage": "AdminUser:read,write,admin All:"}
+        )
+        assert response.status_code == 302
+
+        item = Item.create("ACLPage")
+        new_revid = item.meta[REVID]
+        try:
+            assert item.meta[ACL] == "AdminUser:read,write,admin All:"
+            assert new_revid != old_revid
+        finally:
+            item.close()
+
+        for revid in (old_revid, new_revid):
+            meta, data = backend.retrieve(revid)
+            with data:
+                assert data.read() == content
