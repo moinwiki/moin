@@ -217,14 +217,11 @@ class Converter(ConverterBase):
             href, fragment = href
         else:
             href, fragment = href[0], ""
-        href = href.split("?")
-        args = ""
-        if len(href) > 1:
-            # With normal
-            args = "".join(["&" + s for s in findall(r"(?:^|;|,|&|)(\w+=\w+)(?:,|&|$|)", href[1])])
-        href = href[0].split("wiki.local:")[-1]
-        if args:
-            args = "?" + args[1:]
+        href, separator, query = href.partition("?")
+        href = href.split("wiki.local:")[-1]
+        # a raw "|" would end the link target
+        query = query.replace("|", "%7C")
+        args = "?" + query if separator else ""
         if fragment:
             args += "#" + fragment
         text = self.open_children(elem)
